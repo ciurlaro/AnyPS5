@@ -1,0 +1,90 @@
+name: Library oracle baseline
+on:
+  push:
+    branches: [ci/oracle-baseline]
+permissions:
+  contents: read
+jobs:
+  replay:
+    if: github.repository == 'ciurlaro/AnyPS5'
+    name: ${{ matrix.group.name }} ${{ matrix.os }}
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04, windows-latest]
+        group:
+          - { name: kernel, families: "libc kernel kernelx posix", targets: "" }
+          - { name: services, families: "rtc nethttp userservice", targets: "libSceRtc libSceNet libSceHttp libSceUserService libSceSystemService" }
+          - { name: agc, families: "agc agcbuild", targets: "libSceAgc" }
+    defaults:
+      run:
+        shell: bash
+    env:
+      SOURCE_REVISION: a89ce8e635459e5aec23277b6b040bbbbcc85d4e
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+          path: harness
+          sparse-checkout: probe
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+          ref: ${{ env.SOURCE_REVISION }}
+          path: src
+      - working-directory: src
+        run: |
+          test "$(git rev-parse HEAD)" = "$SOURCE_REVISION"
+          git submodule update --init --recursive --depth 1 --jobs 8
+      - if: runner.os == 'Linux'
+        run: |
+          options=(-o Dir::Etc::sourcelist=/etc/apt/sources.list.d/ubuntu.sources -o Dir::Etc::sourceparts=-)
+          sudo apt-get "${options[@]}" update -qq
+          sudo apt-get "${options[@]}" install -y ninja-build g++-14 libx11-dev libxext-dev libxrandr-dev libasound2-dev
+          echo CC=gcc-14 >> "$GITHUB_ENV"
+          echo CXX=g++-14 >> "$GITHUB_ENV"
+      - if: runner.os == 'Windows'
+        run: |
+          curl -fsSL -o "$RUNNER_TEMP/winlibs.zip" "https://github.com/brechtsanders/winlibs_mingw/releases/download/15.2.0posix-14.0.0-ucrt-r7/winlibs-x86_64-posix-seh-gcc-15.2.0-mingw-w64ucrt-14.0.0-r7.zip"
+          echo "cb2fbad6162540cdf5e1facdce08d4dac359e8cf64f7f696a99274291763b815  $RUNNER_TEMP/winlibs.zip" | sha256sum -c -
+          7z x "$RUNNER_TEMP/winlibs.zip" -oC:/winlibs > /dev/null
+          printf '%s\n' 'C:\winlibs\mingw64\bin' >> "$GITHUB_PATH"
+          echo CC=gcc >> "$GITHUB_ENV"
+          echo CXX=g++ >> "$GITHUB_ENV"
+          for prefix in ucrt64 mingw64; do
+            bundle="C:/Program Files/Git/$prefix/etc/ssl/certs/ca-bundle.crt"
+            if [ -f "$bundle" ]; then echo "SSL_CERT_FILE=$bundle" >> "$GITHUB_ENV"; break; fi
+          done
+      - name: Build
+        working-directory: src
+        run: |
+          "$CXX" --version
+          cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release -DBUILD_TESTING=ON -DCMAKE_C_COMPILER="$CC" -DCMAKE_CXX_COMPILER="$CXX"
+          cmake --build build --parallel 4 --target libc libkernel libkernel_sys libSceLibcInternal library_oracle_replay ${{ matrix.group.targets }}
+          if [ "$RUNNER_OS" = Windows ]; then cp C:/winlibs/mingw64/bin/{libgcc_s_seh-1,libstdc++-6,libwinpthread-1}.dll build/core/libs/libs/unpatched/; fi
+      - name: Build a second replay that reports the module of each case
+        working-directory: src
+        run: |
+          clean=$(find build -type f \( -name library_oracle_replay -o -name library_oracle_replay.exe \))
+          cp "$clean" "$RUNNER_TEMP/clean-replay"
+          file=tools/library-oracle/replay.cpp
+          sed -i 's/if (void\* address = Symbol(handle, name)) return address;/if (void* address = Symbol(handle, name)) { std::fprintf(stderr, "FROM\\t%s\\n", module.c_str()); return address; }/' "$file"
+          test "$(grep -c 'FROM' "$file")" -eq 1
+          cmake --build build --target library_oracle_replay
+          mkdir -p ../traced
+          cp "$clean" "../traced/$(basename "$clean")"
+          cp "$RUNNER_TEMP/clean-replay" "$clean"
+          git checkout -- "$file"
+      - name: Replay the recordings
+        run: |
+          export PYTHONUTF8=1
+          python=$(command -v python3 || command -v python)
+          "$python" harness/probe/oracle_baseline.py src traced/library_oracle_replay$([ "$RUNNER_OS" = Windows ] && echo .exe || true) result ${{ matrix.group.families }}
+      - if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: oracle-${{ matrix.group.name }}-${{ matrix.os }}
+          path: result/report.json
+          if-no-files-found: warn
