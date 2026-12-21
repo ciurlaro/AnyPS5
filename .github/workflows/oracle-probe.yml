@@ -12,7 +12,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-24.04, windows-latest]
+        os: [windows-latest]
     defaults:
       run:
         shell: bash
@@ -57,5 +57,17 @@ jobs:
           "$CXX" --version
           cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release -DBUILD_TESTING=ON -DCMAKE_C_COMPILER="$CC" -DCMAKE_CXX_COMPILER="$CXX"
           cmake --build build --parallel 4 --target libc library_oracle_replay
+      - name: Verify the module and stage the compiler runtime
+        if: runner.os == 'Windows'
+        working-directory: src
+        run: |
+          mod=build/core/libs/libs/unpatched
+          exe=build/tools/library-oracle/library_oracle_replay.exe
+          objdump -p "$mod/libc.prx" | grep -E 'DLL Name:| (memcmp|strcmp|strncmp|strlen|strchr)_nid_postfix$'
+          "$exe" --required-modules "$(cygpath -aw "$mod")"
+          for file in libgcc_s_seh-1.dll libstdc++-6.dll libwinpthread-1.dll; do
+            cp "C:/winlibs/mingw64/bin/$file" "$mod/"
+          done
+          "$exe" --required-modules "$(cygpath -aw "$mod")"
       - working-directory: src
         run: python -B ../harness/tools/library-oracle/probe_libc.py

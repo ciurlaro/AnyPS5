@@ -30,6 +30,8 @@ def check(binary, modules, fixture, expected, kind=None):
 
     findings, matches, summary = oracle.replay(binary, modules, fixture, set(), 20, run, case_count=len(ids))
     print(summary, sorted(findings), flush=True)
+    if findings.keys() != expected:
+        print(oracle.required_modules(binary, modules), list(findings.items())[:2])
     require(attempts == [0] and findings.keys() == expected and matches == ids - expected, "Unexpected case set")
     require(all(value[0] == kind for value in findings.values()), "Unexpected finding type")
 
