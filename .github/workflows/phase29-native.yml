@@ -33,9 +33,9 @@ jobs:
           git rev-parse HEAD
           test "$(git rev-parse HEAD)" = "$SOURCE_REVISION"
           git submodule update --init --recursive --depth 1 --jobs 6
-          git submodule status --recursive > ../submodules.txt
-          cat ../submodules.txt
-          if grep -q '^[^ ]' ../submodules.txt; then exit 1; fi
+          git submodule status --recursive | tr -d '\r' | tee ../submodules.txt
+          test "$(git -C 3rdparty/quickjs config -f .gitmodules submodule.test262.update)" = none
+          test "$(grep '^[^ ]' ../submodules.txt)" = "-5ef1e5723be95296f36afb0386676fed0205869c 3rdparty/quickjs/test262"
       - if: runner.os == 'Linux'
         run: |
           sudo apt-get update -qq
