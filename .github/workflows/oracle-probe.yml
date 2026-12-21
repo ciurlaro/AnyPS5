@@ -1,4 +1,4 @@
-name: Native libpng16 dimension diagnostic
+name: Native JSON scalar reference diagnostic
 on:
   push:
     branches: [ci/library-oracle-controls]
@@ -17,7 +17,7 @@ jobs:
       run:
         shell: bash
     env:
-      SOURCE_REVISION: 13bc2dbcba4ab71b32b4515bd88b95f0ea904fba
+      SOURCE_REVISION: 3a2717924a22e09df4af49728b04542048ca956c
     steps:
       - uses: actions/checkout@v7
         with:
@@ -56,17 +56,17 @@ jobs:
         working-directory: src
         run: |
           test "$(git rev-parse HEAD^)" = f8eb50667e39522b51ac691f8b6c197f1998167a
-          file=core/libs/tests/GuestLibPng16.cpp
+          file=core/libs/tests/GuestSceJson.cpp
           test "$(git diff --name-only HEAD^ HEAD)" = "$file"
           git show "HEAD^:$file" > "$file"
-          cmake --build build --parallel 4 --target guest_libpng16_tests
+          cmake --build build --parallel 4 --target guest_sce_json_tests
           export PATH="$PWD/build/core/libs/libs/unpatched:$PATH"
-          ctest --test-dir build -R '^guest_libpng16$' --no-tests=error --output-on-failure
-      - name: Run both default and explicit-limit decodes
+          ctest --test-dir build -R '^guest_sce_json$' --no-tests=error --output-on-failure
+      - name: Run scalar setters and writable references
         working-directory: src
         run: |
-          git restore --source=HEAD -- core/libs/tests/GuestLibPng16.cpp
-          git diff --exit-code -- core/libs/tests/GuestLibPng16.cpp
-          cmake --build build --parallel 4 --target guest_libpng16_tests
+          git restore --source=HEAD -- core/libs/tests/GuestSceJson.cpp
+          git diff --exit-code -- core/libs/tests/GuestSceJson.cpp
+          cmake --build build --parallel 4 --target guest_sce_json_tests
           export PATH="$PWD/build/core/libs/libs/unpatched:$PATH"
-          ctest --test-dir build -R '^guest_libpng16$' --no-tests=error --output-on-failure
+          ctest --test-dir build -R '^guest_sce_json$' --no-tests=error --output-on-failure
