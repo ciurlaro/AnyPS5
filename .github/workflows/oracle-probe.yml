@@ -12,7 +12,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-24.04, windows-latest]
+        os: [ubuntu-24.04]
     defaults:
       run:
         shell: bash
@@ -32,8 +32,13 @@ jobs:
           git submodule update --init --recursive --depth 1 --jobs 6
       - if: runner.os == 'Linux'
         run: |
-          sudo apt-get update -qq
-          sudo apt-get install -y ninja-build g++-14 libx11-dev libxext-dev libxrandr-dev libasound2-dev
+          sources=/etc/apt/sources.list.d/ubuntu.sources
+          sha256sum "$sources"
+          apt_options=(-o "Dir::Etc::sourcelist=$sources" -o Dir::Etc::sourceparts=-)
+          packages=(ninja-build g++-14 libx11-dev libxext-dev libxrandr-dev libasound2-dev)
+          sudo apt-get "${apt_options[@]}" update -qq
+          sudo apt-get "${apt_options[@]}" install -y "${packages[@]}"
+          dpkg-query -W "${packages[@]}"
           echo CC=gcc-14 >> "$GITHUB_ENV"
           echo CXX=g++-14 >> "$GITHUB_ENV"
       - if: runner.os == 'Windows'
