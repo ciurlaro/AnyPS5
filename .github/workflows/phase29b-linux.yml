@@ -1,0 +1,83 @@
+name: Loose-file isolation on native Linux
+on:
+  push:
+    branches: [ci/phase29b-linux]
+permissions:
+  contents: read
+jobs:
+  guest:
+    if: github.repository == 'ciurlaro/AnyPS5'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        revision:
+          - "3a288838f9f7e91bd044938fe004e80e901f14c5"
+          - "570fe04133220c05f56b60b3a8eb82906ea69697"
+          - "ab34930026cff7c34dd74950e4fb2e6c152a942b"
+          - "f5f034bd14bc6f4071fc72245917dcd318171348"
+          - "626d14b118acb64cf08c40174ad6d8450750b141"
+          - "866754a4a19b2c3d76833bbe60db874e62c6fb42"
+    defaults:
+      run:
+        shell: bash
+    env:
+      SOURCE_REVISION: ${{ matrix.revision }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+          repository: boykopovar/AnyPS5
+          ref: ${{ env.SOURCE_REVISION }}
+          path: src
+      - working-directory: src
+        run: |
+          echo "$RUNNER_OS $RUNNER_ARCH $ImageOS $ImageVersion attempt $GITHUB_RUN_ATTEMPT"
+          test "$RUNNER_ARCH" = X64
+          test "$GITHUB_RUN_ATTEMPT" = 1
+          git rev-parse HEAD
+          test "$(git rev-parse HEAD)" = "$SOURCE_REVISION"
+          git submodule update --init --recursive --depth 1 --jobs 6
+          git submodule status --recursive | tr -d '\r' | tee ../submodules.txt
+          test "$(git -C 3rdparty/quickjs config -f .gitmodules submodule.test262.update)" = none
+          test "$(grep '^[^ ]' ../submodules.txt)" = "-5ef1e5723be95296f36afb0386676fed0205869c 3rdparty/quickjs/test262"
+      - run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y ninja-build g++-14 libx11-dev libxext-dev libxrandr-dev libasound2-dev
+          echo CC=gcc-14 >> "$GITHUB_ENV"
+          echo CXX=g++-14 >> "$GITHUB_ENV"
+      - working-directory: src
+        run: |
+          cmake --version
+          "$CXX" --version
+          "$CXX" -dumpmachine | grep "^x86_64"
+          cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release -DBUILD_TESTING=ON -DCMAKE_C_COMPILER="$CC" -DCMAKE_CXX_COMPILER="$CXX"
+          cmake --build build --parallel 4 --target guest_kernel_app_archive_tests
+      - name: Verify one loose-file isolation case
+        working-directory: src
+        run: |
+          ctest --test-dir build -R '^guest_kernel_app_archive_plain$' --no-tests=error --timeout 20 --output-on-failure --output-junit "$PWD/plain.xml" | tee plain.log
+          python3 - <<'PY'
+          import re
+          import xml.etree.ElementTree as ET
+          from pathlib import Path
+
+          name = "guest_kernel_app_archive_plain"
+          case, = ET.parse("plain.xml").findall("testcase")
+          if case.get("name") != name or case.get("status") != "run" or any(c.tag in ("failure", "error", "skipped") for c in case):
+              raise SystemExit("Expected one executed, passing test")
+          log = Path("plain.log").read_text()
+          starts = re.findall(rf"^ *Start +(\d+): {name} *$", log, re.M)
+          passes = re.findall(rf"^ *1/1 Test +#(\d+): {name} .*Passed +[\d.]+ sec *$", log, re.M)
+          if len(starts) != 1 or starts != passes:
+              raise SystemExit("Expected one matching CTest start and pass")
+          PY
+      - uses: actions/upload-artifact@v7
+        if: ${{ !cancelled() }}
+        with:
+          name: plain-${{ matrix.revision }}
+          path: |
+            src/plain.xml
+            src/plain.log
+          if-no-files-found: error
