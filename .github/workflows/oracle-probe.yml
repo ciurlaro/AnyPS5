@@ -1,4 +1,4 @@
-name: Native RTC tick ordering diagnostic
+name: Native RTC wide addition diagnostic
 on:
   push:
     branches: [ci/library-oracle-controls]
@@ -17,7 +17,7 @@ jobs:
       run:
         shell: bash
     env:
-      SOURCE_REVISION: 85fc3257cd0ebf0010fa55db51e351c6794199a7
+      SOURCE_REVISION: ffc70e15bd3c75fe30e57606c62e8f36ed81327d
     steps:
       - uses: actions/checkout@v7
         with:
@@ -57,64 +57,63 @@ jobs:
         run: |
           "$CXX" --version
           cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release -DBUILD_TESTING=ON -DCMAKE_C_COMPILER="$CC" -DCMAKE_CXX_COMPILER="$CXX"
-      - name: Compare the existing and revised bounds tests with three tick comparators
+      - name: Compare wide second and minute counts against individual narrowing controls
         working-directory: src
         run: |
           set -euo pipefail
           test "$(git rev-parse HEAD^)" = f8eb50667e39522b51ac691f8b6c197f1998167a
-          file=core/libs/tests/GuestRtcBounds.cpp
+          file=core/libs/tests/GuestRtc.cpp
           implementation=core/libs/prx/libSceRtc/Export.cpp
           test "$(git diff --name-only HEAD^ HEAD)" = "$file"
           git diff HEAD^ HEAD
-          test "$(sed -n '255p' "$file" | tr -d '\r')" = '    CHECK(sceRtcCompareTick(&highBit, &hundred) == 1);'
           export PATH="$PWD/build/core/libs/libs/unpatched:$PATH"
-          for variant in original difference signed; do
+          for variant in original seconds minutes; do
             git show "HEAD:$implementation" > "$implementation"
             if [ "$variant" != original ]; then
-              python -B - "$variant" <<'PYTHON'
-          from pathlib import Path
-          import sys
-          path = Path("core/libs/prx/libSceRtc/Export.cpp")
-          src = path.read_text()
-          target = """if (left.tick < right.tick) return -1;
-              return left.tick > right.tick ? 1 : 0;"""
-          assert src.count(target) == 1
-          replacement = {
-              "signed": """const auto a = static_cast<std::int64_t>(left.tick);
-              const auto b = static_cast<std::int64_t>(right.tick);
-              return (a > b) - (a < b);""",
-              "difference": """const auto delta = left.tick - right.tick;
-              return delta == 0 ? 0 : (delta >> 63) ? -1 : 1;"""
-          }
-          path.write_text(src.replace(target, replacement[sys.argv[1]]), newline="\n")
-          PYTHON
+              sed -i "s/addTicksWrapping(dst, src, $variant,/addTicksWrapping(dst, src, static_cast<std::int32_t>($variant),/" "$implementation"
+              test "$(grep -cF "static_cast<std::int32_t>($variant)," "$implementation")" -eq 1
               git diff -- "$implementation"
             fi
             for fixture in parent candidate; do
-              echo "BEGIN RTC $variant $fixture"
+              echo "BEGIN WIDE $variant $fixture"
               if [ "$fixture" = parent ]; then
                 git show "HEAD^:$file" > "$file"
               else
                 git show "HEAD:$file" > "$file"
               fi
               sha256sum "$file" "$implementation"
-              cmake --build build --parallel 4 --target guest_rtc_bounds_tests guest_rtc_tests
+              if [ "$variant" != original ]; then
+                python -B - <<'PYTHON'
+          from pathlib import Path
+          file = Path("core/libs/tests/GuestRtc.cpp")
+          src = file.read_text()
+          target = "static void Require(bool value) { if (!value) std::abort(); }"
+          assert src.count(target) == 1
+          replacement = r'static void Require(bool value, int line = __builtin_LINE()) { if (!value) { std::fprintf(stderr, "RTC CHECK %d\n", line); std::fflush(stderr); std::abort(); } }'
+          src = src.replace(target, replacement).replace("#include <cstdlib>\n", "#include <cstdlib>\n#include <cstdio>\n")
+          file.write_text(src, newline="\n")
+          PYTHON
+                sha256sum "$file"
+              fi
+              cmake --build build --parallel 4 --target guest_rtc_tests guest_rtc_bounds_tests
               sha256sum build/core/libs/libs/unpatched/libSceRtc.prx
-              find build -type f \( -name guest_rtc_bounds_tests -o -name guest_rtc_bounds_tests.exe \) -exec sha256sum {} +
+              find build -type f \( -name guest_rtc_tests -o -name guest_rtc_tests.exe \) -exec sha256sum {} +
               if [ "$fixture" = parent ]; then
-                ctest --test-dir build -R '^guest_rtc(_ps5_title)?$' --no-tests=error --output-on-failure
+                ctest --test-dir build -R '^guest_rtc_bounds$' --no-tests=error --output-on-failure
               fi
               code=0
-              ctest --test-dir build -R '^guest_rtc_bounds$' --no-tests=error --output-on-failure > result.log 2>&1 || code=$?
+              ctest --test-dir build -R '^guest_rtc(_ps5_title)?$' --no-tests=error --output-on-failure > result.log 2>&1 || code=$?
               cat result.log
-              echo "END RTC $variant $fixture $code"
-              if [ "$variant/$fixture" = signed/candidate ]; then
+              echo "END WIDE $variant $fixture $code"
+              if [ "$fixture" = candidate ] && [ "$variant" != original ]; then
                 test "$code" -eq 8
-                grep -Eq '^GuestRtcBounds check failed at line 255[[:space:]]*$' result.log
-                grep -F '0% tests passed, 1 tests failed out of 1' result.log
+                line=646
+                if [ "$variant" = minutes ]; then line=647; fi
+                test "$(grep -Ec "^RTC CHECK ${line}[[:space:]]*$" result.log)" -eq 2
+                grep -F '0% tests passed, 2 tests failed out of 2' result.log
               else
                 test "$code" -eq 0
-                grep -F '100% tests passed, 0 tests failed out of 1' result.log
+                grep -F '100% tests passed, 0 tests failed out of 2' result.log
               fi
             done
           done
