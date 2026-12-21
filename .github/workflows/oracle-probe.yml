@@ -1,7 +1,7 @@
-name: Native libc oracle probe
+name: Native libc negative controls
 on:
   push:
-    branches: [ci/library-oracle-probe]
+    branches: [ci/library-oracle-controls]
 permissions:
   contents: read
 jobs:
@@ -71,4 +71,4 @@ jobs:
           "$exe" --required-modules "$(cygpath -aw "$mod")"
           python -c "import ctypes, pathlib; p=pathlib.Path('$mod/libc.prx').resolve(); print('LoadLibrary', p, ctypes.WinDLL(str(p)).strlen_nid_postfix)"
       - working-directory: src
-        run: python -B ../harness/tools/library-oracle/probe_libc.py
+        run: python -B ../harness/tools/library-oracle/negative_libc.py
