@@ -37,6 +37,10 @@ jobs:
           printf '%s\n' 'C:\winlibs\mingw64\bin' >> "$GITHUB_PATH"
           echo CC=gcc >> "$GITHUB_ENV"
           echo CXX=g++ >> "$GITHUB_ENV"
+          for prefix in ucrt64 mingw64; do
+            bundle="C:/Program Files/Git/$prefix/etc/ssl/certs/ca-bundle.crt"
+            if [ -f "$bundle" ]; then echo "SSL_CERT_FILE=$bundle" >> "$GITHUB_ENV"; break; fi
+          done
       - name: Build
         run: |
           "$CXX" --version
