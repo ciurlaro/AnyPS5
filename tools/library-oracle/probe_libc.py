@@ -18,22 +18,28 @@ def digest(path):
     return hashlib.sha256(path.read_bytes()).hexdigest()
 
 
-def check(binary, modules, fixture, expected, kind=None):
-    ids = oracle.case_ids(fixture)
-    attempts = []
-
-    def run(command, **kwargs):
-        require(not attempts, "Unexpected replay retry")
-        result = subprocess.run(command, **kwargs)
-        attempts.append(result.returncode)
-        return result
-
-    findings, matches, summary = oracle.replay(binary, modules, fixture, set(), 20, run, case_count=len(ids))
-    print(summary, sorted(findings), flush=True)
-    if findings.keys() != expected:
-        print(oracle.required_modules(binary, modules), list(findings.items())[:2])
-    require(attempts == [0] and findings.keys() == expected and matches == ids - expected, "Unexpected case set")
-    require(all(value[0] == kind for value in findings.values()), "Unexpected finding type")
+def check(binary, modules, fixture, ids, mode):
+    print(mode, digest(fixture), flush=True)
+    try:
+        done = subprocess.run([binary, modules, fixture], env=oracle.environment(modules), capture_output=True, timeout=30)
+    except subprocess.TimeoutExpired as error:
+        print(oracle.text(error.stderr)[-500:])
+        raise
+    stdout = oracle.text(done.stdout).splitlines()
+    stderr = oracle.text(done.stderr).splitlines()
+    started = [line[4:] for line in stderr if line.startswith("RUN\t")]
+    print("started", started)
+    print("\n".join(stdout), flush=True)
+    require(done.returncode == 0, (done.returncode, stderr[-5:]))
+    count = len(ids)
+    if mode == "absent":
+        require(not started and stdout[-1:] == [f"SUMMARY\tcompared 0\tmismatched 0\tskipped {count}"], "invalid absence control")
+        require([line.split("\t")[:2] for line in stdout[:-1]] == [["MISSING", key] for key in ids], "unexpected resolution")
+        return
+    require(started == ids, "incomplete or reordered replay")
+    differences = count if mode == "altered" else 0
+    require(stdout[-1:] == [f"SUMMARY\tcompared {count}\tmismatched {differences}\tskipped 0"], "unexpected summary")
+    require([line.split("\t")[:2] for line in stdout[:-1]] == [["DIFF", key] for key in ids[:differences]], "unexpected result records")
 
 
 def main():
@@ -43,28 +49,29 @@ def main():
     module = modules / "libc.prx"
     require(list(modules.glob("*.prx")) == [module], "Expected the isolated libc build")
     print("module", module, digest(module), "replay", binary, digest(binary))
+    status = oracle.required_modules(binary, modules)
+    print("load", status, flush=True)
+    require(status and status.get("libc.prx") == "", "libc unavailable")
     with tempfile.TemporaryDirectory() as tmp:
         root = Path(tmp)
         golden = oracle.fetch("libc", root)
-        functions = {"strlen", "strcmp", "strncmp", "memcmp", "strchr"}
-        rows = [line for line in golden.read_text(encoding="utf-8").splitlines()
-                if line and not line.startswith("#") and line.split("\t")[2] in functions]
-        fixture = root / "probe.tsv"
-        fixture.write_bytes(("\n".join(rows) + "\n").encode())
-        require(len(rows) == 19 and digest(fixture) == "3ab2f09f53c9689a9122d4066ce59dbbc10f15dd8652dd092b3f70f8ab631841", "Unexpected fixture")
-        ids = oracle.case_ids(fixture)
-        print("fixture", digest(fixture), sorted(ids))
+        rows = [line.split("\t") for line in golden.read_text().splitlines() if line and not line.startswith("#")]
+        ids = [row[0] for row in rows]
+        require(len(ids) == len(set(ids)) == 44, "unexpected measurements")
+        require(digest(golden) == "3e0d7ee1528b3bd542a45043e3362160ffa6c039fbde8b7a5fab1eee526f7fb1", "unexpected pin")
         empty = root / "empty"
         empty.mkdir()
-        check(binary, empty, fixture, ids, "missing")
-        check(binary, modules, fixture, set())
-        fields = rows[0].split("\t")
-        fields[6] = hex(int(fields[6], 16) + 1)
-        rows[0] = "\t".join(fields)
+        check(binary, empty, golden, ids, "absent")
+        check(binary, modules, golden, ids, "measured")
+        for row in rows:
+            if "retoff:" in row[4]:
+                row[7] = "ptr+0" if row[7] == "null" else "null"
+            else:
+                row[6] = hex(int(row[6], 16) ^ 1)
         control = root / "control.tsv"
-        control.write_bytes(("\n".join(rows) + "\n").encode())
-        check(binary, modules, control, {fields[0]}, "diff")
-        print("PASS", os.name, "19 matches, 0 skips, 0 retries, both controls passed")
+        control.write_bytes("".join("\t".join(row) + "\n" for row in rows).encode())
+        check(binary, modules, control, ids, "altered")
+        print("PASS", os.name, "44 measured, 0 skips, 0 retries, 44 altered expectations detected")
 
 
 if __name__ == "__main__":

@@ -12,12 +12,12 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [windows-latest]
+        os: [ubuntu-24.04, windows-latest]
     defaults:
       run:
         shell: bash
     env:
-      SOURCE_REVISION: 67ed042515e508a19a9ea0527dd67d5b9cb38fb6
+      SOURCE_REVISION: f8eb50667e39522b51ac691f8b6c197f1998167a
     steps:
       - uses: actions/checkout@v7
         with:
@@ -69,5 +69,6 @@ jobs:
             cp "C:/winlibs/mingw64/bin/$file" "$mod/"
           done
           "$exe" --required-modules "$(cygpath -aw "$mod")"
+          python -c "import ctypes, pathlib; p=pathlib.Path('$mod/libc.prx').resolve(); print('LoadLibrary', p, ctypes.WinDLL(str(p)).strlen_nid_postfix)"
       - working-directory: src
         run: python -B ../harness/tools/library-oracle/probe_libc.py
