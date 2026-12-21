@@ -9,12 +9,12 @@ jobs:
     if: github.repository == 'ciurlaro/AnyPS5'
     name: ${{ matrix.part }} ${{ matrix.os }}
     runs-on: ${{ matrix.os }}
-    timeout-minutes: 90
+    timeout-minutes: 60
     strategy:
       fail-fast: false
       matrix:
         os: [ubuntu-24.04, windows-latest]
-        part: [libc, webkit]
+        part: [webkit]
     defaults:
       run:
         shell: bash
@@ -72,27 +72,9 @@ jobs:
           grep -F 'of a 36-byte struct tm' old.log
           grep -F 'Guest strptime test failed at line' old.log
           grep -F '0% tests passed, 2 tests failed out of 2' old.log
-      - name: WebKit and other users
-        if: matrix.part == 'webkit'
+      - name: WebKit dates
         run: |
-          cmake --build build --parallel 4 --target guest_nkwebkit_dates_tests guest_jpeg_metadata_reader_tests libSceLibreSsl libSceAmpr
-          ctest --test-dir build -R '^(guest_nkwebkit_dates|guest_jpeg_metadata_reader)' --no-tests=error --repeat until-fail:3 --output-on-failure
-  remainder:
-    if: github.repository == 'ciurlaro/AnyPS5'
-    runs-on: ubuntu-24.04
-    timeout-minutes: 10
-    permissions:
-      contents: read
-      actions: read
-    steps:
-      - uses: actions/checkout@v7
-        with:
-          persist-credentials: false
-      - env:
-          GH_TOKEN: ${{ github.token }}
-        run: gh run download 50912780989 --repo ciurlaro/AnyPS5 --name unpatched-linux --dir modules
-      - run: |
-          g++-14 -std=c++20 -O1 -fno-builtin probe/remainder.cpp -o remainder -ldl
-          grep -m1 'model name' /proc/cpuinfo
-          cd "$(dirname "$(find "$PWD/modules" -name libc.prx | head -1)")"
-          LD_LIBRARY_PATH=. "$GITHUB_WORKSPACE/remainder" ./libc.prx
+          names="emptyexports jsc jscdateparsing jscmakeobjects jsctimelimitentries wtf wtftimeguestpointers"
+          cmake --build build --parallel 4 --target $(printf 'nkwebkit_%s_tests ' $names)
+          ctest --test-dir build -R "^nkwebkit_($(echo $names | tr ' ' '|'))" --no-tests=error --repeat until-fail:3 --output-on-failure | tee out.log
+          ! grep -E 'Skipped|Not Run' out.log || exit 1
