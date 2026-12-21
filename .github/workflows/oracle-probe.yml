@@ -1,4 +1,4 @@
-name: Native event queue diagnostic
+name: Native empty queue poll diagnostic
 on:
   push:
     branches: [ci/library-oracle-controls]
@@ -17,17 +17,13 @@ jobs:
       run:
         shell: bash
     env:
-      SOURCE_REVISION: f8eb50667e39522b51ac691f8b6c197f1998167a
+      SOURCE_REVISION: c233513d12b92d9a72a91e227778abdccc5d6e5b
     steps:
       - uses: actions/checkout@v7
         with:
           persist-credentials: false
-          sparse-checkout: tools/library-oracle
-          path: harness
-      - uses: actions/checkout@v7
-        with:
-          persist-credentials: false
           ref: ${{ env.SOURCE_REVISION }}
+          fetch-depth: 2
           path: src
       - working-directory: src
         run: |
@@ -61,15 +57,45 @@ jobs:
         run: |
           "$CXX" --version
           cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release -DBUILD_TESTING=ON -DCMAKE_C_COMPILER="$CC" -DCMAKE_CXX_COMPILER="$CXX"
-          cmake --build build --parallel 4 --target guest_equeue_event_tests library_oracle_replay
-      - name: Stage Windows runtime
-        if: runner.os == 'Windows'
+      - name: Check the new assertion against the unchanged kernel
         working-directory: src
         run: |
-          mod=build/core/libs/libs/unpatched
-          for file in libgcc_s_seh-1.dll libstdc++-6.dll libwinpthread-1.dll; do
-            cp "C:/winlibs/mingw64/bin/$file" "$mod/"
-          done
-      - name: Compare event queue replay with the direct test and isolated controls
+          test "$(git rev-parse HEAD^)" = f8eb50667e39522b51ac691f8b6c197f1998167a
+          test "$(git diff --name-only HEAD^ HEAD)" = core/libs/tests/GuestEqueueEvents.cpp
+          git diff HEAD^ HEAD
+          cmake --build build --parallel 4 --target guest_equeue_event_tests
+          export PATH="$PWD/build/core/libs/libs/unpatched:$PATH"
+          sha256sum build/core/libs/libs/unpatched/libkernel.prx
+          ctest --test-dir build -R '^guest_equeue_events$' --no-tests=error --output-on-failure
+      - name: Confirm a cleared event slot fails the new assertion
         working-directory: src
-        run: python -B ../harness/tools/library-oracle/equeue_probe.py
+        run: |
+          python -B - <<'PYTHON'
+          from pathlib import Path
+          file = Path("core/libs/prx/libkernel/Equeue/Equeue.cpp")
+          src = file.read_text()
+          target = "if (result == 0) {\n        return SCE_KERNEL_ERROR_ETIMEDOUT;"
+          assert src.count(target) == 1
+          file.write_text(src.replace(target, """if (result == 0) {
+                  const KernelEvent blank{};
+                  static_assert(sizeof(blank) == 32);
+                  GuestCopyOut_nid_no_patch(ev, &blank, sizeof(blank));
+                  return SCE_KERNEL_ERROR_ETIMEDOUT;"""))
+          test = Path("core/libs/tests/GuestEqueueEvents.cpp")
+          src = test.read_text()
+          assert src.splitlines()[547].strip() == "Require(events[0].ident == UINTPTR_MAX);"
+          before = "static void Require(bool value) { if (!value) std::abort(); }"
+          after = 'static void Require(bool value, int line = __builtin_LINE()) { if (!value) { std::fprintf(stderr, "QUEUE CHECK %d\\n", line); std::fflush(stderr); std::abort(); } }'
+          assert src.count(before) == 1
+          test.write_text(src.replace(before, after).replace("#include <thread>\n\n", "#include <thread>\n#include <cstdio>\n"))
+          PYTHON
+          git diff
+          cmake --build build --parallel 4 --target guest_equeue_event_tests
+          export PATH="$PWD/build/core/libs/libs/unpatched:$PATH"
+          sha256sum build/core/libs/libs/unpatched/libkernel.prx
+          code=0
+          ctest --test-dir build -R '^guest_equeue_events$' --no-tests=error --output-on-failure > result.log 2>&1 || code=$?
+          cat result.log
+          test "$code" -eq 8
+          grep -Eq '^QUEUE CHECK 548[[:space:]]*$' result.log
+          grep -F '0% tests passed, 1 tests failed out of 1' result.log
