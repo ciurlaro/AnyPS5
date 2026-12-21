@@ -1,4 +1,5 @@
 import os
+import re
 from pathlib import Path
 import shutil
 import subprocess
@@ -29,6 +30,16 @@ def calendar_rows(golden):
     return selected
 
 
+def records(lines, pattern):
+    if lines and re.fullmatch(pattern, lines[0]):
+        return lines[1:]
+    return lines
+
+
+CPU = r"\[src[/\\]HostCpu\.cpp:220 operator\(\)\] host CPU [^\t\r\n]+: has [^\t\r\n]+; lacks [^\t\r\n]+"
+TIMER = r"\[time\] scheduler tick (raised to 0\.5 ms|unchanged) \(was \d+\.\d\d ms, now \d+\.\d\d ms, timed waits (coarse|fine), timers fire -?\d+ us late\)"
+
+
 def measure(binary, stage, rows, label, wrong):
     start = time.monotonic()
     case = stage / "case.tsv"
@@ -51,7 +62,8 @@ def measure(binary, stage, rows, label, wrong):
                 expected.append(f"DIFF\t{key}\t{function}({args}) ret console={int(result,16):#x} anyps5={wrong[key]:#x}")
             expected.append(f"SUMMARY\tcompared 1\tmismatched {int(key in wrong)}\tskipped 0")
         print(label, key, run.returncode, stdout, stderr, flush=True)
-        require(run.returncode == 0 and stdout == expected and stderr == errors, (label, key, "unexpected terminal record"))
+        diagnostics = records(stderr, TIMER) if os.name == "nt" else stderr
+        require(run.returncode == 0 and records(stdout, CPU) == expected and diagnostics == errors, (label, key, "unexpected terminal record"))
     require(set(mismatches) == set(wrong), "missing control")
     print("VERIFIED", label, len(rows), mismatches, round(time.monotonic() - start, 3), flush=True)
 
