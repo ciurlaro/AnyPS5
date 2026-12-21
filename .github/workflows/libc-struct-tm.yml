@@ -1,0 +1,98 @@
+name: Console struct tm
+on:
+  push:
+    branches: [ci/libc-struct-tm]
+permissions:
+  contents: read
+jobs:
+  test:
+    if: github.repository == 'ciurlaro/AnyPS5'
+    name: ${{ matrix.part }} ${{ matrix.os }}
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 90
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04, windows-latest]
+        part: [libc, webkit]
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+          fetch-depth: 3
+      - run: git submodule update --init --recursive --depth 1 --jobs 8
+      - if: runner.os == 'Linux'
+        run: |
+          options=(-o Dir::Etc::sourcelist=/etc/apt/sources.list.d/ubuntu.sources -o Dir::Etc::sourceparts=-)
+          sudo apt-get "${options[@]}" update -qq
+          sudo apt-get "${options[@]}" install -y ninja-build g++-14 libx11-dev libxext-dev libxrandr-dev libasound2-dev
+          echo CC=gcc-14 >> "$GITHUB_ENV"
+          echo CXX=g++-14 >> "$GITHUB_ENV"
+      - if: runner.os == 'Windows'
+        run: |
+          curl -fsSL -o "$RUNNER_TEMP/winlibs.zip" "https://github.com/brechtsanders/winlibs_mingw/releases/download/15.2.0posix-14.0.0-ucrt-r7/winlibs-x86_64-posix-seh-gcc-15.2.0-mingw-w64ucrt-14.0.0-r7.zip"
+          echo "cb2fbad6162540cdf5e1facdce08d4dac359e8cf64f7f696a99274291763b815  $RUNNER_TEMP/winlibs.zip" | sha256sum -c -
+          7z x "$RUNNER_TEMP/winlibs.zip" -oC:/winlibs > /dev/null
+          printf '%s\n' 'C:\winlibs\mingw64\bin' >> "$GITHUB_PATH"
+          echo CC=gcc >> "$GITHUB_ENV"
+          echo CXX=g++ >> "$GITHUB_ENV"
+          for prefix in ucrt64 mingw64; do
+            bundle="C:/Program Files/Git/$prefix/etc/ssl/certs/ca-bundle.crt"
+            if [ -f "$bundle" ]; then echo "SSL_CERT_FILE=$bundle" >> "$GITHUB_ENV"; break; fi
+          done
+      - name: Configure
+        run: cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release -DBUILD_TESTING=ON -DCMAKE_C_COMPILER="$CC" -DCMAKE_CXX_COMPILER="$CXX"
+      - name: Test
+        if: matrix.part == 'libc'
+        run: |
+          names="guest_mktime guest_strftime guest_strptime guest_time_conversion guest_time_extras guest_wide_formatting guest_asctime_pointer_guards guest_libc_internal_cstrftime guest_libc_internal_collation_workers guest_libc_internal_facet_put guest_libc_internal_time_get_fields guest_sce_v2_time_get guest_sce_v2_time_put guest_sce_v2_ushort_facets"
+          cmake --build build --parallel 4 --target $(printf '%s_tests ' $names)
+          ctest --test-dir build -R "^($(echo $names | tr ' ' '|'))" --no-tests=error --repeat until-fail:3 --output-on-failure
+      - name: Skipping local time must fail
+        if: matrix.part == 'libc'
+        run: |
+          file=core/libs/prx/libc/src/Strptime.cpp
+          sed -i 's/if (localtime_r_nid_postfix(&time, &tm) == nullptr) return nullptr;/if (gmtime_r_nid_postfix(\&time, \&tm) == nullptr) return nullptr;/' "$file"
+          ! git diff --quiet -- "$file"
+          cmake --build build --parallel 4 --target guest_strptime_tests
+          ctest --test-dir build -R '^guest_strptime$' --no-tests=error --output-on-failure > mutant.log 2>&1 || true
+          cat mutant.log
+          grep -F 'Guest strptime test failed at line' mutant.log
+          git checkout -q -- "$file"
+      - name: Old code must fail the new tests
+        if: matrix.part == 'libc'
+        run: |
+          git checkout -q HEAD~2 -- core/libs/prx/libc core/libs/prx/libSceNKWebKit
+          cmake --build build --parallel 4 --target guest_time_extras_tests guest_strptime_tests
+          ctest --test-dir build -R '^(guest_time_extras|guest_strptime)$' --no-tests=error --output-on-failure > old.log 2>&1 || true
+          cat old.log
+          grep -F 'of a 36-byte struct tm' old.log
+          grep -F 'Guest strptime test failed at line' old.log
+          grep -F '0% tests passed, 2 tests failed out of 2' old.log
+      - name: WebKit and other users
+        if: matrix.part == 'webkit'
+        run: |
+          cmake --build build --parallel 4 --target guest_nkwebkit_dates_tests guest_jpeg_metadata_reader_tests libSceLibreSsl libSceAmpr
+          ctest --test-dir build -R '^(guest_nkwebkit_dates|guest_jpeg_metadata_reader)' --no-tests=error --repeat until-fail:3 --output-on-failure
+  remainder:
+    if: github.repository == 'ciurlaro/AnyPS5'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      actions: read
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh run download 50912780989 --repo ciurlaro/AnyPS5 --name unpatched-linux --dir modules
+      - run: |
+          g++-14 -std=c++20 -O1 -fno-builtin probe/remainder.cpp -o remainder -ldl
+          grep -m1 'model name' /proc/cpuinfo
+          cd "$(dirname "$(find "$PWD/modules" -name libc.prx | head -1)")"
+          LD_LIBRARY_PATH=. "$GITHUB_WORKSPACE/remainder" ./libc.prx
