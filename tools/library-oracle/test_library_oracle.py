@@ -257,8 +257,9 @@ class OutputTests(unittest.TestCase):
             self.assertIn(f"wrote 1 findings to {known}", stdout.buffer.getvalue().decode("utf-8"))
 
     def test_fetch_only_replays_nothing(self):
-        with patch.object(library_oracle, "fetch", side_effect=lambda family, cache: Path(family)) as fetch, \
-                patch.object(library_oracle, "replay") as replay, redirect_stdout(io.StringIO()) as stdout:
+        with mock.patch.object(library_oracle, "fetch", side_effect=lambda family, cache: Path(family)) as fetch, \
+                mock.patch.object(library_oracle, "replay") as replay, \
+                mock.patch("sys.stdout", new_callable=io.StringIO) as stdout:
             self.assertEqual(library_oracle.main(["rtc", "libc", "--fetch-only"]), 0)
         self.assertEqual([call.args[0] for call in fetch.call_args_list], ["rtc", "libc"])
         self.assertEqual(stdout.getvalue().split(), ["rtc", "libc"])

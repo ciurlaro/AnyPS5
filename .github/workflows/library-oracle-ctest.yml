@@ -48,7 +48,7 @@ jobs:
           cmake --build build --parallel 4 --target library_oracle_replay
       - name: Replay with only what the build produced
         run: |
-          rm -rf ~/.cache/library-oracle
+          rm -rf ~/.cache/anyps5-library-oracle
           ls build/core/libs/libs/unpatched
           ctest --test-dir build -R '^library_oracle' --no-tests=error -V
           ctest --test-dir build -R '^library_oracle' --no-tests=error -j4 --repeat until-fail:10 --output-on-failure
