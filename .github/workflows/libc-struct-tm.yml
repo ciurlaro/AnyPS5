@@ -76,5 +76,5 @@ jobs:
         run: |
           names="emptyexports jsc jscdateparsing jscmakeobjects jsctimelimitentries wtf wtftimeguestpointers"
           cmake --build build --parallel 4 --target $(printf 'nkwebkit_%s_tests ' $names)
-          ctest --test-dir build -R "^nkwebkit_($(echo $names | tr ' ' '|'))" --no-tests=error --repeat until-fail:3 --output-on-failure | tee out.log
+          ctest --test-dir build -R "^nkwebkit_(jscdateparsing_.*|$(echo $names | tr ' ' '|'))$" --no-tests=error --repeat until-fail:3 --output-on-failure | tee out.log
           ! grep -E 'Skipped|Not Run' out.log || exit 1
