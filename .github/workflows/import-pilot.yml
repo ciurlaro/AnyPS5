@@ -7,7 +7,7 @@ permissions:
 env:
   BASE_SHA: f8eb50667e39522b51ac691f8b6c197f1998167a
 jobs:
-  eligibility:
+  pilot-inputs:
     if: github.repository == 'ciurlaro/AnyPS5' && github.run_attempt == 1
     runs-on: ubuntu-latest
     steps:
@@ -15,7 +15,7 @@ jobs:
         run: |
           echo "PR #32000000 at $GITHUB_SHA merged into main at $BASE_SHA"
   relinker:
-    needs: eligibility
+    needs: pilot-inputs
     strategy:
       fail-fast: false
       matrix:
@@ -101,7 +101,11 @@ jobs:
               if path == "check-runs":
                   pending.append(kwargs["data"])
                   return
-              return api(path, **kwargs)
+              result = api(path, **kwargs)
+              if "/attempts/1/jobs?" in path:
+                  gate, = [job for job in result["jobs"] if job["name"] == "pilot-inputs"]
+                  gate["name"] = "eligibility"
+              return result
           report = m["report_imports"]
           with patch.dict(report.__globals__, api=adapter):
               report(run, True)
