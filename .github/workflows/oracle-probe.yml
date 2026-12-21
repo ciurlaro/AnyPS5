@@ -1,4 +1,4 @@
-name: Native libc negative controls
+name: Native RTC calendar diagnostic
 on:
   push:
     branches: [ci/library-oracle-controls]
@@ -17,7 +17,7 @@ jobs:
       run:
         shell: bash
     env:
-      SOURCE_REVISION: 1d8c44126b4f81a17405f81cb48a30fe6cdaaa44
+      SOURCE_REVISION: f8eb50667e39522b51ac691f8b6c197f1998167a
     steps:
       - uses: actions/checkout@v7
         with:
@@ -45,7 +45,7 @@ jobs:
           curl -fsSL -o "$RUNNER_TEMP/winlibs.zip" "https://github.com/brechtsanders/winlibs_mingw/releases/download/15.2.0posix-14.0.0-ucrt-r7/winlibs-x86_64-posix-seh-gcc-15.2.0-mingw-w64ucrt-14.0.0-r7.zip"
           echo "cb2fbad6162540cdf5e1facdce08d4dac359e8cf64f7f696a99274291763b815  $RUNNER_TEMP/winlibs.zip" | sha256sum -c -
           7z x "$RUNNER_TEMP/winlibs.zip" -oC:/winlibs > /dev/null
-          echo 'C:\winlibs\mingw64\bin' >> "$GITHUB_PATH"
+          printf '%s\n' 'C:\winlibs\mingw64\bin' >> "$GITHUB_PATH"
           echo CC=gcc >> "$GITHUB_ENV"
           echo CXX=g++ >> "$GITHUB_ENV"
           for prefix in ucrt64 mingw64; do
@@ -56,19 +56,23 @@ jobs:
         run: |
           "$CXX" --version
           cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release -DBUILD_TESTING=ON -DCMAKE_C_COMPILER="$CC" -DCMAKE_CXX_COMPILER="$CXX"
-          cmake --build build --parallel 4 --target libc library_oracle_replay
-      - name: Verify the module and stage the compiler runtime
+          cmake --build build --parallel 4 --target libSceRtc library_oracle_replay guest_rtc_tests guest_rtc_bounds_tests guest_rtc_gregorian_cycle_tests
+      - name: Stage Windows runtime
         if: runner.os == 'Windows'
         working-directory: src
         run: |
           mod=build/core/libs/libs/unpatched
-          exe=build/tools/library-oracle/library_oracle_replay.exe
-          objdump -p "$mod/libc.prx" | grep -E 'DLL Name:| (memcmp|strcmp|strncmp|strlen|strchr)_nid_postfix$'
-          "$exe" --required-modules "$(cygpath -aw "$mod")"
           for file in libgcc_s_seh-1.dll libstdc++-6.dll libwinpthread-1.dll; do
             cp "C:/winlibs/mingw64/bin/$file" "$mod/"
           done
-          "$exe" --required-modules "$(cygpath -aw "$mod")"
-          python -c "import ctypes, pathlib; p=pathlib.Path('$mod/libc.prx').resolve(); print('LoadLibrary', p, ctypes.WinDLL(str(p)).strlen_nid_postfix)"
-      - working-directory: src
-        run: python -B ../harness/tools/library-oracle/advisory_libc.py
+      - name: Run existing calendar tests on the original modules
+        id: direct
+        working-directory: src
+        run: |
+          cd build
+          ctest -R '^guest_rtc(_bounds|_gregorian_cycle|_ps5_title)?$' --no-tests=error --output-on-failure --output-junit rtc-tests.xml
+          python -c "import xml.etree.ElementTree as ET; cases = ET.parse('rtc-tests.xml').findall('.//testcase'); assert len(cases)==4 and {c.get('name') for c in cases if c.get('status')=='run'}=={'guest_rtc','guest_rtc_bounds','guest_rtc_gregorian_cycle','guest_rtc_ps5_title'}"
+      - name: Compare pinned calendar results and check disposable controls
+        if: ${{ !cancelled() && steps.direct.outcome != 'skipped' }}
+        working-directory: src
+        run: python -B ../harness/tools/library-oracle/rtc_probe.py
