@@ -1,0 +1,130 @@
+name: Native evidence integration trial
+on:
+  push:
+    branches: [ci/phase20h-probe]
+permissions:
+  contents: read
+env:
+  BASE_SHA: f8eb50667e39522b51ac691f8b6c197f1998167a
+  PR_NUMBER: '31860'
+  PR_HEAD: f59637add9b483132e8dad998a1e66706fb406f3
+  EXPECTED_TREE: c4248438887a86bfda04d3b42d5d98fef1e343d4
+  PRODUCER_SHA: f59637add9b483132e8dad998a1e66706fb406f3
+jobs:
+  native:
+    if: github.repository == 'ciurlaro/AnyPS5' && github.run_attempt == 1
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04, windows-latest]
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: ${{ env.PRODUCER_SHA }}
+          path: producer
+          sparse-checkout: tools/library-oracle
+          persist-credentials: false
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          repository: boykopovar/AnyPS5
+          ref: ${{ env.BASE_SHA }}
+          path: src
+          persist-credentials: false
+      - name: Merge the pull request into main
+        working-directory: src
+        run: |
+          test "$RUNNER_ARCH" = X64
+          test "$(git -C ../producer rev-parse HEAD)" = "$PRODUCER_SHA"
+          test "$(git rev-parse HEAD)" = "$BASE_SHA"
+          git fetch --no-tags --unshallow origin "refs/pull/$PR_NUMBER/head"
+          test "$(git rev-parse FETCH_HEAD)" = "$PR_HEAD"
+          git -c user.name=ci -c user.email=ci@localhost merge --no-ff --no-edit "$PR_HEAD"
+          git rev-parse HEAD 'HEAD^{tree}'
+          test "$(git rev-parse 'HEAD^{tree}')" = "$EXPECTED_TREE"
+          git submodule update --init --recursive --depth 1 --jobs 6
+      - if: runner.os == 'Linux'
+        run: |
+          sudo apt-get -o Acquire::Retries=2 -o Acquire::https::Timeout=30 update -qq
+          sudo apt-get install -y ninja-build g++-14 libx11-dev libxext-dev libxrandr-dev libasound2-dev
+          echo CC=gcc-14 >> "$GITHUB_ENV"
+          echo CXX=g++-14 >> "$GITHUB_ENV"
+      - if: runner.os == 'Windows'
+        run: |
+          curl -fsSL -o "$RUNNER_TEMP/winlibs.zip" "https://github.com/brechtsanders/winlibs_mingw/releases/download/15.2.0posix-14.0.0-ucrt-r7/winlibs-x86_64-posix-seh-gcc-15.2.0-mingw-w64ucrt-14.0.0-r7.zip"
+          echo "cb2fbad6162540cdf5e1facdce08d4dac359e8cf64f7f696a99274291763b815  $RUNNER_TEMP/winlibs.zip" | sha256sum -c -
+          7z x "$RUNNER_TEMP/winlibs.zip" -oC:/winlibs > /dev/null
+          printf '%s\n' 'C:\winlibs\mingw64\bin' >> "$GITHUB_PATH"
+          echo CC=gcc >> "$GITHUB_ENV"
+          echo CXX=g++ >> "$GITHUB_ENV"
+          for prefix in ucrt64 mingw64; do
+            bundle="C:/Program Files/Git/$prefix/etc/ssl/certs/ca-bundle.crt"
+            if [ -f "$bundle" ]; then echo "SSL_CERT_FILE=$bundle" >> "$GITHUB_ENV"; break; fi
+          done
+      - working-directory: src
+        run: |
+          cmake --version
+          "$CXX" --version
+          "$CXX" -dumpmachine | grep "^x86_64"
+          cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release -DBUILD_TESTING=ON -DCMAKE_C_COMPILER="$CC" -DCMAKE_CXX_COMPILER="$CXX"
+          cmake --build build --parallel 4 --target libc library_oracle_replay relinker
+          if [[ "$RUNNER_OS" == Windows ]]; then
+            cp C:/winlibs/mingw64/bin/{libgcc_s_seh-1,libstdc++-6,libwinpthread-1}.dll build/core/libs/libs/unpatched/
+          fi
+      - name: Record native test outcomes
+        env:
+          LIBRARY_ORACLE_CACHE: ${{ runner.temp }}/oracle
+        run: |
+          python -B - <<'PY'
+          import hashlib, json, os, pathlib, subprocess, sys
+          root = pathlib.Path.cwd()
+          out = root / "results"
+          out.mkdir()
+          build = root / "src/build"
+          replay = build / "tools/library-oracle/library_oracle_replay"
+          if os.name == "nt":
+              replay = replay.with_suffix(".exe")
+          module = build / "core/libs/libs/unpatched/libc.prx"
+          data = {k: os.environ[k] for k in ("GITHUB_SHA", "GITHUB_RUN_ID", "GITHUB_RUN_ATTEMPT", "RUNNER_OS", "RUNNER_ARCH", "PR_NUMBER", "PR_HEAD", "BASE_SHA", "PRODUCER_SHA")}
+          data["tree"] = subprocess.check_output(["git", "-C", "src", "rev-parse", "HEAD^{tree}"], text=True).strip()
+          data["module"] = hashlib.sha256(module.read_bytes()).hexdigest()
+          data["replay"] = hashlib.sha256(replay.read_bytes()).hexdigest()
+          with (out / "audit.log").open("wb") as log:
+              data["audit_exit"] = subprocess.call(["ctest", "--test-dir", build, "-R", "^guest_import_audit$", "--no-tests=error", "--output-junit", out / "audit.xml"], stdout=log, timeout=120)
+          with (out / "libc.json").open("wb") as log:
+              data["libc_exit"] = subprocess.call([sys.executable, "-B", "producer/tools/library-oracle/check_libc.py", "--build", build], stdout=log, timeout=180)
+          (out / "run.json").write_text(json.dumps(data), encoding="utf-8")
+          print((out / "audit.log").read_text())
+          print(data)
+          sys.exit(int(bool(data["audit_exit"] or data["libc_exit"])))
+          PY
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        if: ${{ !cancelled() }}
+        with:
+          name: evidence-${{ runner.os }}
+          path: results/
+          if-no-files-found: error
+  report:
+    name: Native evidence (fork advisory)
+    if: ${{ always() && github.repository == 'ciurlaro/AnyPS5' }}
+    needs: native
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+          sparse-checkout: .github
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
+        with:
+          pattern: evidence-*
+          path: evidence
+      - name: Compare both receipts
+        if: ${{ always() }}
+        env:
+          MATRIX_RESULT: ${{ needs.native.result }}
+        run: python3 -I .github/native_evidence.py
