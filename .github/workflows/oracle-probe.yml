@@ -17,7 +17,7 @@ jobs:
       run:
         shell: bash
     env:
-      SOURCE_REVISION: f8eb50667e39522b51ac691f8b6c197f1998167a
+      SOURCE_REVISION: 1d8c44126b4f81a17405f81cb48a30fe6cdaaa44
     steps:
       - uses: actions/checkout@v7
         with:
@@ -71,4 +71,4 @@ jobs:
           "$exe" --required-modules "$(cygpath -aw "$mod")"
           python -c "import ctypes, pathlib; p=pathlib.Path('$mod/libc.prx').resolve(); print('LoadLibrary', p, ctypes.WinDLL(str(p)).strlen_nid_postfix)"
       - working-directory: src
-        run: python -B ../harness/tools/library-oracle/negative_libc.py
+        run: python -B ../harness/tools/library-oracle/advisory_libc.py
