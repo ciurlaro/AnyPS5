@@ -64,6 +64,7 @@ void Begin(std::uint64_t interval = 1000) {
 void CheckBoundaries() {
     for (const auto& [interval, expiry] : Cases) {
         for (const std::uint64_t late : {0, 1}) {
+            const auto before = failures;
             Begin(interval);
             Tap(R2 | L2, 201, 87);
             nowUs += expiry / 2;
@@ -78,6 +79,10 @@ void CheckBoundaries() {
             Tap(L2, 0, 124);
             nowUs += expiry - expiry / 2 + late;
             Expect("button press at its expiry", late ? L2 : L2 | Cross, 0, 124);
+            if (failures != before) {
+                std::fprintf(stderr, "read interval %llu us, %llu us after the press\n",
+                    static_cast<unsigned long long>(interval), static_cast<unsigned long long>(expiry + late));
+            }
         }
     }
 }
