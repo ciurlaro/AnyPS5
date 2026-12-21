@@ -5,6 +5,18 @@ on:
 permissions:
   contents: read
 jobs:
+  reporter-tests:
+    if: github.repository == 'ciurlaro/AnyPS5' && github.run_attempt == 1
+    strategy:
+      matrix:
+        os: [ubuntu-latest, windows-latest]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - run: python -B tools/tests/test_import_evidence.py
+      - run: python -B tools/tests/test_pr_ready.py
   pilot:
     if: github.repository == 'ciurlaro/AnyPS5' && github.run_attempt == 1
     runs-on: ubuntu-latest
@@ -16,7 +28,7 @@ jobs:
     steps:
       - uses: actions/checkout@v7
         with:
-          ref: a3812d070cfd8783aa32885ac4bde1f019d66925
+          ref: ${{ github.sha }}
           persist-credentials: false
           sparse-checkout: tools/import_evidence.py
           sparse-checkout-cone-mode: false
@@ -24,32 +36,7 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          gh --version
-          gh api --help | grep -i redirect || true
           python3 -I - <<'PY'
-          import re, subprocess
-          p = subprocess.run(["gh","api","repos/ciurlaro/AnyPS5/actions/jobs/157014193015/logs"],capture_output=True)
-          print("gh api",p.returncode,len(p.stdout),re.sub(r"https?://\S+", "[URL]", p.stderr.decode(errors="replace"))[:350])
-          if p.returncode:
-              from urllib.request import build_opener, HTTPRedirectHandler, Request, urlopen
-              from urllib.error import HTTPError
-              from urllib.parse import urlparse
-              import os
-              class NoRedirect(HTTPRedirectHandler):
-                  def redirect_request(self,*args):
-                      return None
-              req=Request("https://api.github.com/repos/ciurlaro/AnyPS5/actions/jobs/157014193015/logs")
-              req.add_unredirected_header("Authorization", "Bearer "+os.environ["GH_TOKEN"])
-              try:
-                  print("log bytes",len(build_opener(NoRedirect).open(req).read()))
-              except HTTPError as e:
-                  print("HTTP response",e.code)
-                  if e.code==302:
-                      loc=e.headers["Location"]
-                      print("log host",urlparse(loc).hostname)
-                      if urlparse(loc).scheme=="https":
-                          print("download size",len(urlopen(loc).read()))
-              raise SystemExit(1)
           import os, runpy
           from unittest.mock import patch
           m = runpy.run_path("tools/import_evidence.py")
