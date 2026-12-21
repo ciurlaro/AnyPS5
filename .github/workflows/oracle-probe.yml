@@ -1,4 +1,4 @@
-name: Native RTC wide addition diagnostic
+name: Native RTC wide minutes diagnostic
 on:
   push:
     branches: [ci/library-oracle-controls]
@@ -57,7 +57,7 @@ jobs:
         run: |
           "$CXX" --version
           cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release -DBUILD_TESTING=ON -DCMAKE_C_COMPILER="$CC" -DCMAKE_CXX_COMPILER="$CXX"
-      - name: Compare wide second and minute counts against individual narrowing controls
+      - name: Verify only the missing minute control and isolate the default mode
         working-directory: src
         run: |
           set -euo pipefail
@@ -67,23 +67,20 @@ jobs:
           test "$(git diff --name-only HEAD^ HEAD)" = "$file"
           git diff HEAD^ HEAD
           export PATH="$PWD/build/core/libs/libs/unpatched:$PATH"
-          for variant in original seconds minutes; do
-            git show "HEAD:$implementation" > "$implementation"
-            if [ "$variant" != original ]; then
-              sed -i "s/addTicksWrapping(dst, src, $variant,/addTicksWrapping(dst, src, static_cast<std::int32_t>($variant),/" "$implementation"
-              test "$(grep -cF "static_cast<std::int32_t>($variant)," "$implementation")" -eq 1
-              git diff -- "$implementation"
+          variant=minutes
+          git show "HEAD:$implementation" > "$implementation"
+          sed -i "s/addTicksWrapping(dst, src, $variant,/addTicksWrapping(dst, src, static_cast<std::int32_t>($variant),/" "$implementation"
+          test "$(grep -cF "static_cast<std::int32_t>($variant)," "$implementation")" -eq 1
+          git diff -- "$implementation"
+          for fixture in parent candidate; do
+            echo "BEGIN WIDE $variant $fixture"
+            if [ "$fixture" = parent ]; then
+              git show "HEAD^:$file" > "$file"
+            else
+              git show "HEAD:$file" > "$file"
             fi
-            for fixture in parent candidate; do
-              echo "BEGIN WIDE $variant $fixture"
-              if [ "$fixture" = parent ]; then
-                git show "HEAD^:$file" > "$file"
-              else
-                git show "HEAD:$file" > "$file"
-              fi
-              sha256sum "$file" "$implementation"
-              if [ "$variant" != original ]; then
-                python -B - <<'PYTHON'
+            sha256sum "$file" "$implementation"
+            python -B - <<'PYTHON'
           from pathlib import Path
           file = Path("core/libs/tests/GuestRtc.cpp")
           src = file.read_text()
@@ -93,27 +90,27 @@ jobs:
           src = src.replace(target, replacement).replace("#include <cstdlib>\n", "#include <cstdlib>\n#include <cstdio>\n")
           file.write_text(src, newline="\n")
           PYTHON
-                sha256sum "$file"
-              fi
-              cmake --build build --parallel 4 --target guest_rtc_tests guest_rtc_bounds_tests
-              sha256sum build/core/libs/libs/unpatched/libSceRtc.prx
-              find build -type f \( -name guest_rtc_tests -o -name guest_rtc_tests.exe \) -exec sha256sum {} +
-              if [ "$fixture" = parent ]; then
-                ctest --test-dir build -R '^guest_rtc_bounds$' --no-tests=error --output-on-failure
-              fi
-              code=0
-              ctest --test-dir build -R '^guest_rtc(_ps5_title)?$' --no-tests=error --output-on-failure > result.log 2>&1 || code=$?
-              cat result.log
-              echo "END WIDE $variant $fixture $code"
-              if [ "$fixture" = candidate ] && [ "$variant" != original ]; then
-                test "$code" -eq 8
-                line=646
-                if [ "$variant" = minutes ]; then line=647; fi
-                test "$(grep -Ec "^RTC CHECK ${line}[[:space:]]*$" result.log)" -eq 2
-                grep -F '0% tests passed, 2 tests failed out of 2' result.log
-              else
-                test "$code" -eq 0
-                grep -F '100% tests passed, 0 tests failed out of 2' result.log
-              fi
-            done
+            sha256sum "$file"
+            cmake --build build --parallel 4 --target guest_rtc_tests guest_rtc_bounds_tests
+            sha256sum build/core/libs/libs/unpatched/libSceRtc.prx
+            find build -type f \( -name guest_rtc_tests -o -name guest_rtc_tests.exe \) -exec sha256sum {} +
+            if [ "$fixture" = parent ]; then
+              ctest --test-dir build -R '^guest_rtc_bounds$' --no-tests=error --output-on-failure
+            fi
+            code=0
+            ctest --test-dir build -R '^guest_rtc(_ps5_title)?$' --no-tests=error --output-on-failure > result.log 2>&1 || code=$?
+            cat result.log
+            echo "END WIDE $variant $fixture $code"
+            grep -Eq '^2/2 Test #[0-9]+: guest_rtc_ps5_title .*Passed' result.log
+            if [ "$fixture" = candidate ]; then
+              test "$code" -eq 8
+              grep -Eq '^1/2 Test #[0-9]+: guest_rtc .*[*]{3}Exception:' result.log
+              test "$(grep -Ec '^RTC CHECK 647[[:space:]]*$' result.log)" -eq 1
+              test "$(grep -c '^RTC CHECK ' result.log)" -eq 1
+              grep -F '50% tests passed, 1 tests failed out of 2' result.log
+            else
+              test "$code" -eq 0
+              grep -Eq '^1/2 Test #[0-9]+: guest_rtc .*Passed' result.log
+              grep -F '100% tests passed, 0 tests failed out of 2' result.log
+            fi
           done
