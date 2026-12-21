@@ -1,0 +1,113 @@
+name: Native guest regression pilot
+on:
+  push:
+    branches: [ci/phase29-native]
+permissions:
+  contents: read
+jobs:
+  guest:
+    if: github.repository == 'ciurlaro/AnyPS5'
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04, windows-latest]
+    defaults:
+      run:
+        shell: bash
+    env:
+      SOURCE_REVISION: f8eb50667e39522b51ac691f8b6c197f1998167a
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+          repository: boykopovar/AnyPS5
+          ref: ${{ env.SOURCE_REVISION }}
+          path: src
+      - working-directory: src
+        run: |
+          echo "$RUNNER_OS $RUNNER_ARCH $ImageOS $ImageVersion attempt $GITHUB_RUN_ATTEMPT"
+          test "$RUNNER_ARCH" = X64
+          test "$GITHUB_RUN_ATTEMPT" = 1
+          git rev-parse HEAD
+          test "$(git rev-parse HEAD)" = "$SOURCE_REVISION"
+          git submodule update --init --recursive --depth 1 --jobs 6
+          git submodule status --recursive > ../submodules.txt
+          cat ../submodules.txt
+          if grep -q '^[^ ]' ../submodules.txt; then exit 1; fi
+      - if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y ninja-build g++-14 libx11-dev libxext-dev libxrandr-dev libasound2-dev
+          echo CC=gcc-14 >> "$GITHUB_ENV"
+          echo CXX=g++-14 >> "$GITHUB_ENV"
+      - if: runner.os == 'Windows'
+        run: |
+          curl -fsSL -o "$RUNNER_TEMP/winlibs.zip" "https://github.com/brechtsanders/winlibs_mingw/releases/download/15.2.0posix-14.0.0-ucrt-r7/winlibs-x86_64-posix-seh-gcc-15.2.0-mingw-w64ucrt-14.0.0-r7.zip"
+          echo "cb2fbad6162540cdf5e1facdce08d4dac359e8cf64f7f696a99274291763b815  $RUNNER_TEMP/winlibs.zip" | sha256sum -c -
+          7z x "$RUNNER_TEMP/winlibs.zip" -oC:/winlibs > /dev/null
+          printf '%s\n' 'C:\winlibs\mingw64\bin' >> "$GITHUB_PATH"
+          echo CC=gcc >> "$GITHUB_ENV"
+          echo CXX=g++ >> "$GITHUB_ENV"
+          for prefix in ucrt64 mingw64; do
+            bundle="C:/Program Files/Git/$prefix/etc/ssl/certs/ca-bundle.crt"
+            if [ -f "$bundle" ]; then echo "SSL_CERT_FILE=$bundle" >> "$GITHUB_ENV"; break; fi
+          done
+      - working-directory: src
+        run: |
+          cmake --version
+          "$CXX" --version
+          "$CXX" -dumpmachine | grep "^x86_64"
+          cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release -DBUILD_TESTING=ON -DCMAKE_C_COMPILER="$CC" -DCMAKE_CXX_COMPILER="$CXX"
+          cmake --build build --parallel 4 --target guest_kernel_app_archive_tests audio_out2_port_buffers_tests guest_pad_tests guest_savedata_backup_recovery_tests guest_fios2_tests
+      - name: Check three registered cases and both optional modes
+        working-directory: src
+        shell: python
+        run: |
+          import os
+          import subprocess
+          import tempfile
+          import xml.etree.ElementTree as ET
+          from pathlib import Path
+
+          build = Path("build").resolve()
+          names = ["guest_kernel_app_archive_plain", "audio_out2_port_buffers", "guest_pad"]
+          report = build / "pilot.xml"
+          if report.exists():
+              raise SystemExit("Unexpected existing report")
+          result = subprocess.run(["ctest", "--test-dir", build, "--no-tests=error", "--timeout", "120",
+                                   "-R", "^(" + "|".join(names) + ")$", "--output-on-failure", "--output-junit", report])
+          cases = ET.parse(report).findall("testcase") if report.exists() else []
+          passed = [case.attrib["name"] for case in cases if case.get("status") == "run"
+                    and not any(child.tag in ("failure", "skipped", "error") for child in case)]
+          ok = result.returncode == 0 and len(cases) == len(names) and sorted(passed) == sorted(names)
+          print("CTest passed", passed, "exit", result.returncode, flush=True)
+
+          if os.name == "nt":
+              modules = build / "core/libs/libs/unpatched"
+              os.environ["PATH"] = str(modules) + os.pathsep + os.environ["PATH"]
+              for dll in ("libstdc++-6.dll", "libgcc_s_seh-1.dll", "libwinpthread-1.dll"):
+                  subprocess.run(["where.exe", dll])
+          for target, mode, expected in [
+              ("guest_savedata_backup_recovery_tests", "transactions", [
+                  "shared: first-0 first-1", "commit-a: first-0 old-1", "commit-b: old-0 first-1",
+                  "discard: old-0 old-1", "unmount: late-0 late-1"]),
+              ("guest_fios2_tests", "--overlay-reads", ["guest_fios2 overlay reads ok"]),
+          ]:
+              exe = build / "tests" / (target + (".exe" if os.name == "nt" else ""))
+              with tempfile.TemporaryDirectory() as work:
+                  try:
+                      run = subprocess.run([exe, mode], cwd=work, timeout=20, stdout=subprocess.PIPE)
+                  except (OSError, subprocess.TimeoutExpired) as error:
+                      print(mode, error)
+                      ok = False
+                      continue
+              output = run.stdout.decode(errors="replace").splitlines()
+              markers = tuple(line.split()[0] for line in expected)
+              observed = [line for line in output if line.startswith(markers)]
+              valid = run.returncode == 0 and observed == expected
+              print(mode, "exit", run.returncode, "matched", valid, flush=True)
+              print(*(observed if valid else output), sep="\n", flush=True)
+              ok = ok and valid
+          raise SystemExit(0 if ok else 1)
