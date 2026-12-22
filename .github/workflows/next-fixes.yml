@@ -33,7 +33,7 @@ jobs:
       - uses: actions/checkout@v7
         with:
           persist-credentials: false
-          fetch-depth: 6
+          fetch-depth: 8
       - run: git submodule update --init --recursive --depth 1 --jobs 8
       - if: runner.os == 'Linux'
         run: |
@@ -55,9 +55,9 @@ jobs:
             if [ -f "$bundle" ]; then echo "SSL_CERT_FILE=$bundle" >> "$GITHUB_ENV"; break; fi
           done
       - if: matrix.before
-        run: git checkout HEAD~4 -- core/libs/prx/libc/src/StandardStreams.cpp && git diff --cached --stat
+        run: git checkout HEAD~5 -- core/libs/prx/libc/src/StandardStreams.cpp && git diff --cached --stat
       - if: matrix.record
-        run: sed -i '/^    stream->ClearPushback();$/d' core/libs/prx/libc/src/StandardStreams.cpp && git diff | grep '^-    stream->ClearPushback'
+        run: sed -i '/^    stream->DiscardPushback();$/d' core/libs/prx/libc/src/StandardStreams.cpp && git diff | grep '^-    stream->DiscardPushback'
       - name: Configure
         run: |
           extra=()
