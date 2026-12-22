@@ -1,3 +1,5 @@
+#include <chrono>
+#include <cstdio>
 #include "prx/libSceFreeType/include/GuestSfntTables.hpp"
 #include "FreeTypeFontFixture.hpp"
 #include "Type1Fixture.hpp"
@@ -1486,6 +1488,8 @@ void ColorLayerComponents() {
 }
 
 void ComponentBudget() {
+    const auto start = std::chrono::steady_clock::now();
+    const auto mark = [&](const char* step) { std::fprintf(stderr, "  STEP %s %.2f\n", step, std::chrono::duration<double>(std::chrono::steady_clock::now() - start).count()); };
     const std::vector<unsigned char> bytes = DeepComponentFont();
     FreeType::GuestLibrary* library = nullptr;
     FT_Library native = nullptr;
@@ -1497,11 +1501,16 @@ void ComponentBudget() {
             "open component budget faces");
     Require(loadedBitmaps.pixelSizes(face, 0, 18) == 0 && FT_Set_Pixel_Sizes(oracle, 0, 18) == 0, "size component budget faces");
     Require(FT_Load_Glyph(oracle, 31, FT_LOAD_NO_HINTING) == FT_Err_Array_Too_Large, "bundled FreeType rejects a component tree beyond the outline point limit");
+    mark("oracle31");
     Require(loadedBitmaps.loadGlyph(face, 31, FT_LOAD_NO_HINTING) == FT_Err_Array_Too_Large,
             "a component tree beyond the outline point limit stops the walk and keeps the bundled error");
-    Require(FT_Load_Glyph(oracle, 49, FT_LOAD_NO_HINTING) == 0 && loadedBitmaps.loadGlyph(face, 49, FT_LOAD_NO_HINTING) == 0 &&
+    mark("guest31");
+    Require(FT_Load_Glyph(oracle, 49, FT_LOAD_NO_HINTING) == 0, "o");
+    mark("oracle49");
+    Require(loadedBitmaps.loadGlyph(face, 49, FT_LOAD_NO_HINTING) == 0 &&
                 SameLoadedGlyph(*face->glyph, oracle->glyph) && SamePoints(*face->glyph, oracle->glyph->outline),
             "a component tree beyond the record budget keeps the bundled outline");
+    mark("guest49");
     Require(forwarded.doneFace(face) == 0 && FT_Done_Face(oracle) == 0, "release component budget faces");
     Require(forwarded.finish(library) == 0 && FT_Done_FreeType(native) == 0, "release component budget libraries");
 }
@@ -1904,13 +1913,13 @@ int main(int argc, char** argv) {
     Resolve(loadedBitmaps.render, faceProvider, patched, "TCRmigbq7lc", "FT_Render_Glyph_nid_postfix");
     Resolve(loadedBitmaps.transform, faceProvider, patched, "bcM5xfX2SeA", "FT_Set_Transform_nid_postfix");
     LoadedBitmaps();
-    ComponentOffsets();
-    TrickyComponentOffsets();
-    TrickyVerticalComponentOffsets();
-    TrickyBytecodeComponentOffsets();
-    ColorLayerComponents();
-    ComponentBudget();
-    ComponentRecordBudget();
+    { const auto begin = std::chrono::steady_clock::now(); ComponentOffsets(); std::fprintf(stderr, "TIME ComponentOffsets %.2f\n", std::chrono::duration<double>(std::chrono::steady_clock::now() - begin).count()); }
+    { const auto begin = std::chrono::steady_clock::now(); TrickyComponentOffsets(); std::fprintf(stderr, "TIME TrickyComponentOffsets %.2f\n", std::chrono::duration<double>(std::chrono::steady_clock::now() - begin).count()); }
+    { const auto begin = std::chrono::steady_clock::now(); TrickyVerticalComponentOffsets(); std::fprintf(stderr, "TIME TrickyVerticalComponentOffsets %.2f\n", std::chrono::duration<double>(std::chrono::steady_clock::now() - begin).count()); }
+    { const auto begin = std::chrono::steady_clock::now(); TrickyBytecodeComponentOffsets(); std::fprintf(stderr, "TIME TrickyBytecodeComponentOffsets %.2f\n", std::chrono::duration<double>(std::chrono::steady_clock::now() - begin).count()); }
+    { const auto begin = std::chrono::steady_clock::now(); ColorLayerComponents(); std::fprintf(stderr, "TIME ColorLayerComponents %.2f\n", std::chrono::duration<double>(std::chrono::steady_clock::now() - begin).count()); }
+    { const auto begin = std::chrono::steady_clock::now(); ComponentBudget(); std::fprintf(stderr, "TIME ComponentBudget %.2f\n", std::chrono::duration<double>(std::chrono::steady_clock::now() - begin).count()); }
+    { const auto begin = std::chrono::steady_clock::now(); ComponentRecordBudget(); std::fprintf(stderr, "TIME ComponentRecordBudget %.2f\n", std::chrono::duration<double>(std::chrono::steady_clock::now() - begin).count()); }
     if (forwards) {
         Resolve(strokers.init, library, patched, "GNsiLzm4SH8", "FT_Init_FreeType_nid_postfix");
         Resolve(strokers.finish, library, patched, "dH02CpEEcYk", "FT_Done_FreeType_nid_postfix");
