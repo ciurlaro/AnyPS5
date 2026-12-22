@@ -1,0 +1,100 @@
+name: Oracle kernel
+on:
+  push:
+    branches: [ci/oracle-kernel]
+permissions:
+  contents: read
+jobs:
+  test:
+    if: github.repository == 'ciurlaro/AnyPS5'
+    name: ${{ matrix.os }}${{ matrix.asan && ' asan' || '' }}
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: ubuntu-24.04
+          - os: windows-latest
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+          fetch-depth: 6
+      - run: git submodule update --init --recursive --depth 1 --jobs 8
+      - if: runner.os == 'Linux'
+        run: |
+          options=(-o Dir::Etc::sourcelist=/etc/apt/sources.list.d/ubuntu.sources -o Dir::Etc::sourceparts=- -o Acquire::Retries=3 -o Acquire::http::Timeout=20)
+          sudo apt-get "${options[@]}" update -qq
+          sudo apt-get "${options[@]}" install -y ninja-build g++-14 libx11-dev libxext-dev libxrandr-dev libasound2-dev
+          echo CC=gcc-14 >> "$GITHUB_ENV"
+          echo CXX=g++-14 >> "$GITHUB_ENV"
+      - if: runner.os == 'Windows'
+        run: |
+          curl -fsSL -o "$RUNNER_TEMP/winlibs.zip" "https://github.com/brechtsanders/winlibs_mingw/releases/download/15.2.0posix-14.0.0-ucrt-r7/winlibs-x86_64-posix-seh-gcc-15.2.0-mingw-w64ucrt-14.0.0-r7.zip"
+          echo "cb2fbad6162540cdf5e1facdce08d4dac359e8cf64f7f696a99274291763b815  $RUNNER_TEMP/winlibs.zip" | sha256sum -c -
+          7z x "$RUNNER_TEMP/winlibs.zip" -oC:/winlibs > /dev/null
+          printf '%s\n' 'C:\winlibs\mingw64\bin' >> "$GITHUB_PATH"
+          echo CC=gcc >> "$GITHUB_ENV"
+          echo CXX=g++ >> "$GITHUB_ENV"
+          for prefix in ucrt64 mingw64; do
+            bundle="C:/Program Files/Git/$prefix/etc/ssl/certs/ca-bundle.crt"
+            if [ -f "$bundle" ]; then echo "SSL_CERT_FILE=$bundle" >> "$GITHUB_ENV"; break; fi
+          done
+      - name: Configure
+        run: |
+          extra=()
+          if [ "${{ matrix.asan }}" = true ]; then extra=(-DANYPS5_ENABLE_ASAN=ON "-DCMAKE_C_FLAGS=-g1 -fsanitize=undefined -fno-sanitize=vptr" "-DCMAKE_CXX_FLAGS=-g1 -fsanitize=undefined -fno-sanitize=vptr"); fi
+          cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release -DBUILD_TESTING=ON -DCMAKE_C_COMPILER="$CC" -DCMAKE_CXX_COMPILER="$CXX" "${extra[@]}"
+      - name: Build
+        run: |
+          cmake --build build --parallel 4 --target library_oracle_replay > build.log 2>&1 || { tail -40 build.log; exit 1; }
+          cat > one.ps1 <<'S'
+          (Get-Process -Id $PID).ProcessorAffinity = [IntPtr]1
+          ctest --test-dir build -R '^library_oracle_' --no-tests=error --output-on-failure
+          exit $LASTEXITCODE
+          S
+      - name: Every family passes
+        run: |
+          ctest --test-dir build -R '^library_oracle_' --no-tests=error -V | grep -E 'compared|known findings|NEW|NOW|Test +#|tests passed'
+          ctest --test-dir build -R '^library_oracle_' --no-tests=error -j5 --repeat until-fail:10 --output-on-failure
+      - name: One core
+        if: "!cancelled()"
+        run: |
+          for n in 1 2 3; do if [ "$RUNNER_OS" = Windows ]; then powershell -NoProfile -File one.ps1; else taskset -c 0 ctest --test-dir build -R '^library_oracle_' --no-tests=error --output-on-failure; fi; done
+      - name: Under load
+        if: "!cancelled()"
+        run: |
+          python=$(command -v python3 || command -v python); pids=()
+          for n in $(seq 12); do "$python" -c 'while True: pass' & pids+=($!); done
+          for n in 1 2 3; do ctest --test-dir build -R '^library_oracle_' --no-tests=error -j5 --output-on-failure || bad=1; done
+          kill "${pids[@]}"
+          test -z "${bad:-}"
+      - name: Without the network
+        if: "!cancelled()"
+        run: |
+          python=$(command -v python3 || command -v python)
+          LIBRARY_ORACLE_CACHE="$PWD/empty" HTTPS_PROXY=http://127.0.0.1:9 https_proxy=http://127.0.0.1:9 ctest --test-dir build -R '^library_oracle_' --no-tests=error --output-junit "$PWD/offline.xml" | tee offline.log
+          test "$(grep -c Skipped offline.log)" -ge 5
+          "$python" tools/check_skips.py offline.xml --job "$([ "$RUNNER_OS" = Windows ] && echo windows || echo linux)"
+      - name: Changed functions fail their family
+        if: "!cancelled()"
+        run: |
+          python=$(command -v python3 || command -v python)
+          "$python" - <<'P'
+          import re
+          def r(p,o,n):
+              s=open(p,encoding="utf-8").read(); s,c=re.subn(o,n,s); assert c==1,(p,c); open(p,"w",encoding="utf-8",newline="\n").write(s)
+          r("core/libs/prx/libkernel/Semaphore/src/Semaphore.cpp",r"(sceKernelPollSema\(KernelSema handle, int need\) \{\s+const auto sem = FindSema\(handle\);\s+if \(sem == nullptr\) \{\s+return SCE_KERNEL_ERROR_)ESRCH",r"\1EINVAL")
+          r("core/libs/prx/libkernel/EventFlag/src/EventFlag.cpp",r"(    if \(\(attr & [^\n]+return SCE_KERNEL_ERROR_EINVAL;\n){3}","")
+          r("core/libs/prx/libkernel/System/src/Process.cpp",r"(int APS5_VABI sched_get_priority_max_nid_postfix\(int policy\) \{)",r"\1 if (policy == 2) return 767;")
+          P
+          git diff --stat | cat
+          cmake --build build --parallel 4 --target library_oracle_replay > build.log 2>&1 || { tail -40 build.log; exit 1; }
+          ctest --test-dir build -R '^library_oracle_' --no-tests=error -j5 --output-on-failure > broken.log 2>&1 || true
+          grep -E 'Test +#|NEW' broken.log
+          test "$(grep -c Failed broken.log)" -ge 3
+          grep -E 'NEW' broken.log | grep -q sema_poll_deleted && grep NEW broken.log | grep -q kx_ef_create_bad_attr && grep NEW broken.log | grep -q px_sched_max_2
