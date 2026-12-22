@@ -1,8 +1,12 @@
 import argparse
 import hashlib
+import http.client
 import os
+import re
 import subprocess
 import sys
+import tempfile
+import urllib.error
 import urllib.request
 from pathlib import Path
 
@@ -23,6 +27,7 @@ FAMILIES = {
 }
 KINDS = ("skip", "diff", "throw", "crash", "hang", "missing", "badspec")
 FAULTS = {"hang": "crash"}
+SKIPPED = 77
 
 
 def cache_directory(environment):
@@ -37,12 +42,20 @@ def fetch(family, cache, opener=urllib.request.urlopen):
     path = cache / f"{family}.golden.tsv"
     if path.is_file() and hashlib.sha256(path.read_bytes()).hexdigest() == FAMILIES[family]:
         return path
-    with opener(SOURCE.format(family), timeout=60) as response:
+    with opener(SOURCE.format(family), timeout=20) as response:
         data = response.read()
     if hashlib.sha256(data).hexdigest() != FAMILIES[family]:
         raise SystemExit(f"{family}: the downloaded measurements do not match the pinned digest")
     cache.mkdir(parents=True, exist_ok=True)
-    path.write_bytes(data)
+    with tempfile.NamedTemporaryFile(dir=cache, prefix=f"{family}.", suffix=".part", delete=False) as output:
+        partial = Path(output.name)
+        output.write(data)
+    try:
+        partial.replace(path)
+    except OSError:
+        partial.unlink()
+        if not path.is_file() or hashlib.sha256(path.read_bytes()).hexdigest() != FAMILIES[family]:
+            raise
     return path
 
 
@@ -204,18 +217,13 @@ def main(argv=None):
     parser.add_argument("--replay", type=Path, help="the library_oracle_replay executable (default: found under BUILD)")
     parser.add_argument("--known", type=Path, default=HERE / "known.tsv")
     parser.add_argument("--timeout", type=positive_seconds, default=60)
+    parser.add_argument("--skip-offline", action="store_true", help=f"exit with {SKIPPED} when the measurements are not cached and cannot be downloaded")
     parser.add_argument("--write-known", action="store_true", help="record every current finding in the known file, keeping existing reasons")
-    parser.add_argument("--fetch-only", action="store_true", help="download and verify the measurements without replaying them")
     args = parser.parse_args(argv)
     unknown = sorted(set(args.families) - set(FAMILIES))
     if unknown:
         parser.error(f"unknown families: {', '.join(unknown)}")
     families = args.families or sorted(FAMILIES)
-    if args.fetch_only:
-        cache = cache_directory(os.environ)
-        for family in families:
-            print(fetch(family, cache))
-        return 0
     modules = args.modules or args.build / "core" / "libs" / "libs" / "unpatched"
     binary = args.replay or default_replay(args.build)
     known = load_known(args.known)
@@ -223,9 +231,17 @@ def main(argv=None):
     cache = cache_directory(os.environ)
     findings, ran_cases, failed = {}, set(), False
     for family in families:
-        golden = fetch(family, cache)
+        try:
+            golden = fetch(family, cache)
+        except (urllib.error.URLError, http.client.HTTPException, TimeoutError, ConnectionError) as error:
+            if not args.skip_offline:
+                raise
+            print(f"skipped, the {family} measurements are not cached and could not be downloaded: {error}")
+            return SKIPPED
         found, summary = replay(binary, modules, golden, skip, args.timeout)
         print(f"{family}: {summary}")
+        if not found and re.search(r"\bcompared 0\b", summary):
+            raise SystemExit(f"{family}: no case was compared")
         findings.update(found)
         ran_cases |= case_ids(golden) - skip
     note = missing_warning(binary, modules, findings)
