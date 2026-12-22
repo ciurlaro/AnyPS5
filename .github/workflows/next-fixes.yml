@@ -25,7 +25,7 @@ jobs:
       - run: git submodule update --init --recursive --depth 1 --jobs 8
       - if: runner.os == 'Linux'
         run: |
-          options=(-o Dir::Etc::sourcelist=/etc/apt/sources.list.d/ubuntu.sources -o Dir::Etc::sourceparts=-)
+          options=(-o Dir::Etc::sourcelist=/etc/apt/sources.list.d/ubuntu.sources -o Dir::Etc::sourceparts=- -o Acquire::Retries=3 -o Acquire::http::Timeout=20)
           sudo apt-get "${options[@]}" update -qq
           sudo apt-get "${options[@]}" install -y ninja-build g++-14 libx11-dev libxext-dev libxrandr-dev libasound2-dev
           echo CC=gcc-14 >> "$GITHUB_ENV"
@@ -45,7 +45,7 @@ jobs:
       - name: Configure
         run: cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release -DBUILD_TESTING=ON -DCMAKE_C_COMPILER="$CC" -DCMAKE_CXX_COMPILER="$CXX"
       - name: Build
-        run: cmake --build build --parallel 4 --target guest_http2_transport_tests guest_http2_tests guest_http2_guest_pointer_tests guest_sce_net_tests
+        run: cmake --build build --parallel 4 --target guest_http2_guest_pointer_tests guest_http2_tests guest_http2_cookie_tests guest_http2_options_tests guest_http2_transport_tests guest_http2_teardown_tests guest_http2_bounds_tests guest_sce_net_tests
       - name: HTTP and network tests
         run: ctest --test-dir build -R '^(guest_http2|guest_sce_net$)' --no-tests=error --repeat until-fail:5 --output-on-failure
       - name: Old HTTP code must fail the new case
