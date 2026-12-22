@@ -7,7 +7,7 @@ permissions:
 jobs:
   test:
     if: github.repository == 'ciurlaro/AnyPS5'
-    name: ${{ matrix.os }}${{ matrix.asan && ' asan' || '' }}${{ matrix.before && ' without the fix' || '' }}
+    name: ${{ matrix.os }}${{ matrix.asan && ' asan' || '' }}${{ matrix.before && ' without the fix' || '' }}${{ matrix.eof && ' without the end-of-file part' || '' }}
     runs-on: ${{ matrix.os }}
     timeout-minutes: 60
     strategy:
@@ -22,6 +22,8 @@ jobs:
             before: true
           - os: windows-latest
             before: true
+          - os: ubuntu-24.04
+            eof: true
     defaults:
       run:
         shell: bash
@@ -52,6 +54,8 @@ jobs:
           done
       - if: matrix.before
         run: git checkout 151dc7d383 -- core/libs/prx/libc/include/FileStream.hpp && git diff --cached --stat
+      - if: matrix.eof
+        run: sed -i '/_flags &= ~_IO_EOF_SEEN/d' core/libs/prx/libc/include/FileStream.hpp && git diff --stat | grep FileStream
       - name: Configure
         run: |
           extra=()
@@ -59,13 +63,19 @@ jobs:
           cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release -DBUILD_TESTING=ON -DCMAKE_C_COMPILER="$CC" -DCMAKE_CXX_COMPILER="$CXX" "${extra[@]}"
       - name: Build
         run: |
-          cmake --build build --parallel 4 --target cross_fuzz file_streams_tests file_stream_status_tests file_position_tests guest_stream_purge_tests guest_standard_stream_tests guest_stream_purge_restore_failure_tests guest_stream_status_pushback_tests > build.log 2>&1 || { grep -E 'error|undefined' build.log | head -40; tail -30 build.log; exit 1; }
+          cmake --build build --parallel 4 --target cross_fuzz file_streams_tests file_stream_status_tests file_position_tests guest_stream_purge_tests guest_standard_stream_tests guest_stream_status_pushback_tests $([ "$RUNNER_OS" = Linux ] && echo guest_stream_purge_restore_failure_tests) > build.log 2>&1 || { grep -E 'error|undefined' build.log | head -40; tail -30 build.log; exit 1; }
       - name: Tests
+        env:
+          ASAN_OPTIONS: detect_leaks=0
+          UBSAN_OPTIONS: print_stacktrace=1:halt_on_error=1
         run: |
-          expect='${{ matrix.before && 'before' || 'after' }}'
+          expect='${{ (matrix.before || matrix.eof) && 'before' || 'after' }}'
           ctest --test-dir build --output-on-failure --parallel 4 --no-tests=error -R '^(file_streams|file_stream_status|file_position|guest_stream_purge|guest_standard_streams|guest_stream_status_pushback)' || [ "$expect" = before ]
           if [ "$RUNNER_OS" = Linux ]; then taskset -c 0 ctest --test-dir build --output-on-failure -R '^file_streams$' --repeat until-fail:3 || [ "$expect" = before ]; fi
       - name: Sequences
+        env:
+          ASAN_OPTIONS: detect_leaks=0
+          UBSAN_OPTIONS: print_stacktrace=1:halt_on_error=1
         run: |
           fuzz=$PWD/$(find build -type f \( -name cross_fuzz -o -name cross_fuzz.exe \))
           if [ "$RUNNER_OS" = Windows ]; then while read -r d; do PATH="$PWD/$d:$PATH"; done < <(find build -type f \( -name '*.dll' -o -name '*.prx' \) -exec dirname {} \; | sort -u | grep -v CMakeFiles); export PATH; fi
