@@ -1,0 +1,117 @@
+name: Next fixes
+on:
+  push:
+    branches: [ci/one-core]
+permissions:
+  contents: read
+jobs:
+  test:
+    if: github.repository == 'ciurlaro/AnyPS5'
+    name: ${{ matrix.os }}${{ matrix.asan && ' asan' || '' }}
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: ubuntu-24.04
+          - os: windows-latest
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+          fetch-depth: 6
+      - run: git submodule update --init --recursive --depth 1 --jobs 8
+      - if: runner.os == 'Linux'
+        run: |
+          options=(-o Dir::Etc::sourcelist=/etc/apt/sources.list.d/ubuntu.sources -o Dir::Etc::sourceparts=- -o Acquire::Retries=3 -o Acquire::http::Timeout=20)
+          sudo apt-get "${options[@]}" update -qq
+          sudo apt-get "${options[@]}" install -y ninja-build g++-14 libx11-dev libxext-dev libxrandr-dev libasound2-dev
+          echo CC=gcc-14 >> "$GITHUB_ENV"
+          echo CXX=g++-14 >> "$GITHUB_ENV"
+      - if: runner.os == 'Windows'
+        run: |
+          curl -fsSL -o "$RUNNER_TEMP/winlibs.zip" "https://github.com/brechtsanders/winlibs_mingw/releases/download/15.2.0posix-14.0.0-ucrt-r7/winlibs-x86_64-posix-seh-gcc-15.2.0-mingw-w64ucrt-14.0.0-r7.zip"
+          echo "cb2fbad6162540cdf5e1facdce08d4dac359e8cf64f7f696a99274291763b815  $RUNNER_TEMP/winlibs.zip" | sha256sum -c -
+          7z x "$RUNNER_TEMP/winlibs.zip" -oC:/winlibs > /dev/null
+          printf '%s\n' 'C:\winlibs\mingw64\bin' >> "$GITHUB_PATH"
+          echo CC=gcc >> "$GITHUB_ENV"
+          echo CXX=g++ >> "$GITHUB_ENV"
+          for prefix in ucrt64 mingw64; do
+            bundle="C:/Program Files/Git/$prefix/etc/ssl/certs/ca-bundle.crt"
+            if [ -f "$bundle" ]; then echo "SSL_CERT_FILE=$bundle" >> "$GITHUB_ENV"; break; fi
+          done
+      - name: Configure
+        run: |
+          extra=()
+          if [ "${{ matrix.asan }}" = true ]; then extra=(-DANYPS5_ENABLE_ASAN=ON "-DCMAKE_C_FLAGS=-g1 -fsanitize=undefined -fno-sanitize=vptr" "-DCMAKE_CXX_FLAGS=-g1 -fsanitize=undefined -fno-sanitize=vptr"); fi
+          cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release -DBUILD_TESTING=ON -DCMAKE_C_COMPILER="$CC" -DCMAKE_CXX_COMPILER="$CXX" "${extra[@]}"
+      - name: Build the new and the old tests
+        run: |
+          targets=(guest_np_sns_facebook_dialog_tests guest_mutex_static_first_use_race_tests guest_apr_read_tests)
+          sources=(core/libs/tests/GuestNpSnsFacebookDialog.cpp core/libs/tests/GuestMutexStaticFirstUseRace.cpp core/libs/tests/GuestAprRead.cpp)
+          cmake --build build --parallel 4 --target "${targets[@]}" > build.log 2>&1 || { tail -40 build.log; exit 1; }
+          mkdir new old
+          for t in "${targets[@]}"; do find build -type f \( -name "$t" -o -name "$t.exe" \) > "$t.path"; test "$(wc -l < "$t.path")" -eq 1; cp "$(cat "$t.path")" new/; done
+          git show --stat --format=%s HEAD~1 | cat
+          for f in "${sources[@]}"; do git show "HEAD~2:$f" > "$f"; done
+          test "$(git diff --stat | grep -c '|')" -eq 3
+          cmake --build build --parallel 4 --target "${targets[@]}" > build.log 2>&1 || { tail -40 build.log; exit 1; }
+          for t in "${targets[@]}"; do cp "$(cat "$t.path")" old/; done
+          git checkout -- core
+          cat > use.sh <<'S'
+          for t in guest_np_sns_facebook_dialog_tests guest_mutex_static_first_use_race_tests guest_apr_read_tests; do p=$(cat "$t.path"); cp "$1/$(basename "$p")" "$p"; done
+          S
+          cat > one.ps1 <<'S'
+          param($cpu, $name)
+          (Get-Process -Id $PID).ProcessorAffinity = [IntPtr](1 -shl $cpu)
+          ctest --test-dir build -R "^$name`$" --no-tests=error --output-on-failure
+          exit $LASTEXITCODE
+          S
+          cat > one.sh <<'S'
+          names=(guest_np_sns_facebook_dialog guest_mutex_static_first_use_race guest_apr_read_completion_store)
+          bash use.sh "$1"
+          for i in 0 1 2; do
+            if [ "$RUNNER_OS" = Windows ]; then powershell -NoProfile -File one.ps1 $i "${names[$i]}" > "one-$1-$i.log" 2>&1 & else taskset -c $i ctest --test-dir build -R "^${names[$i]}\$" --no-tests=error --output-on-failure > "one-$1-$i.log" 2>&1 & fi
+          done
+          wait
+          cat one-"$1"-?.log | grep -E 'Test +#'
+          S
+      - name: New tests, all cores
+        run: |
+          nproc
+          bash use.sh new
+          for n in 1 2 3 4 5; do ctest --test-dir build -R '^(guest_np_sns_facebook_dialog|guest_mutex_static_first_use_race|guest_apr_read_completion_store)$' --no-tests=error --output-on-failure; done
+      - name: New tests, one core each
+        if: "!cancelled()"
+        run: |
+          for n in 1 2 3 4 5; do bash one.sh new; done | tee one-new.txt
+          test "$(grep -c Passed one-new.txt)" -eq 15
+      - name: Old tests, one core each
+        if: "!cancelled()"
+        run: bash one.sh old
+      - name: The races the tests were written for
+        if: "!cancelled()"
+        run: |
+          python=$(command -v python3 || command -v python)
+          "$python" - <<'P'
+          def r(p,o,n,c):
+              s=open(p,encoding="utf-8").read(); assert s.count(o)==c,(p,s.count(o)); open(p,"w",encoding="utf-8",newline="\n").write(s.replace(o,n))
+          r("core/libs/prx/libSceNpSnsFacebookDialog/Export.cpp","while (!g_status.compare_exchange_weak(status, COMMON_DIALOG_STATUS_FINISHED));","while (false); g_status.store(COMMON_DIALOG_STATUS_FINISHED);",2)
+          r("core/libs/prx/libkernel/Pthread/src/Mutex.cpp","""        if (slot.compare_exchange_strong(current, created, std::memory_order_acq_rel, std::memory_order_acquire))
+                      return created;
+                  delete created;""","        slot.store(created, std::memory_order_release); return created;",1)
+          r("core/libs/prx/libkernel/Apr/src/Apr.cpp","            std::atomic_ref<std::uint64_t>(*target).store(value, std::memory_order_release);\n","            GuestCopyOut_nid_no_patch(target, &value, sizeof(value));\n            std::atomic_ref<std::uint64_t>(*target).store(value, std::memory_order_release);\n",1)
+          P
+          git diff --stat | cat
+          cmake --build build --parallel 4 --target libkernel libSceNpSnsFacebookDialog guest_np_sns_facebook_dialog_tests guest_mutex_static_first_use_race_tests guest_apr_read_tests > build.log 2>&1 || { tail -40 build.log; exit 1; }
+          for which in old new; do
+            bash use.sh $which
+            for n in $(seq 10); do ctest --test-dir build -R '^(guest_np_sns_facebook_dialog|guest_mutex_static_first_use_race|guest_apr_read_completion_store)$' --no-tests=error --output-on-failure || true; done > broken-$which.log 2>&1
+            echo "== $which tests on broken code"
+            grep -E 'Test +#' broken-$which.log | sed -E 's/.*: (guest_[a-z_]+) .*(Passed|Failed|Timeout|Exception|aborted|Abort).*/\1 \2/' | sort | uniq -c
+            grep -E 'rounds [0-9]+ split|rewrote a completion' broken-$which.log | sort | uniq -c | sort -rn | head -4
+          done
