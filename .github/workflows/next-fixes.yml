@@ -18,18 +18,17 @@ jobs:
           gh run download 51043194485 --dir out
           find out -type f | xargs ls -la
           cat > p.py <<'P'
-          import glob,re,collections
-          seen=collections.Counter()
-          for f in sorted(glob.glob('out/**/*',recursive=True)):
-              try: t=open(f,errors='replace').read()
-              except Exception: continue
-              for m in re.finditer(r'(?:^\d+: )?WARNING: ThreadSanitizer.*?SUMMARY: ThreadSanitizer[^\n]*',t,re.S|re.M):
-                  r=m.group(0); s=r[r.rindex('SUMMARY'):]
-                  if re.search(r'libav|pulse|refstruct',s): continue
-                  k=re.sub(r'0x[0-9a-f]+|BuildId[^)]*','',s); seen[k]+=1
-                  if seen[k]>2: continue
-                  print('=====REPORT',f)
-                  for l in r.splitlines()[:75]:
-                      print('R| '+re.sub(r'\(BuildId[^)]*\)','',l.replace('/home/runner/work/AnyPS5/AnyPS5/',''))[:230])
+          import glob,re
+          for f in sorted(glob.glob('out/**/ctest.log',recursive=True)):
+              t=open(f,errors='replace').read()
+              parts=re.split(r'(?m)^(?= *\d+/\d+ Test +#)',t)
+              for p in parts:
+                  h=p.splitlines()[0] if p else ''
+                  if '***' not in h or 'Skipped' in h or 'avplayer' in h: continue
+                  if 'data race' in p or 'lock-order' in p: 
+                      p=re.sub(r'={10,}\nWARNING: ThreadSanitizer.*?SUMMARY[^\n]*\n','<report>\n',p,flags=re.S)
+                  print('F| ##',h[:150])
+                  L=[l for l in p.splitlines()[1:] if l.strip() and 'Start ' not in l and 'host CPU' not in l]
+                  for l in (L if len(L)<22 else L[:8]+['...']+L[-13:]): print('F|   ',l[:220])
           P
           python3 p.py
