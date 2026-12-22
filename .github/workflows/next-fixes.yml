@@ -7,7 +7,7 @@ permissions:
 jobs:
   test:
     if: github.repository == 'ciurlaro/AnyPS5'
-    name: ${{ matrix.os }}${{ matrix.asan && ' asan' || '' }}${{ matrix.before && ' without the fix' || '' }}${{ matrix.record && ' keeping the record' || '' }}
+    name: ${{ matrix.os }}${{ matrix.asan && ' asan' || '' }}${{ matrix.before && ' without the fix' || '' }}${{ matrix.record && ' keeping the record' || '' }}${{ matrix.guard && ' without the write check' || '' }}
     runs-on: ${{ matrix.os }}
     timeout-minutes: 60
     strategy:
@@ -26,6 +26,8 @@ jobs:
             record: true
           - os: windows-latest
             record: true
+          - os: ubuntu-24.04
+            guard: true
     defaults:
       run:
         shell: bash
@@ -55,9 +57,11 @@ jobs:
             if [ -f "$bundle" ]; then echo "SSL_CERT_FILE=$bundle" >> "$GITHUB_ENV"; break; fi
           done
       - if: matrix.before
-        run: git checkout HEAD~5 -- core/libs/prx/libc/src/StandardStreams.cpp && git diff --cached --stat
+        run: git checkout HEAD~6 -- core/libs/prx/libc/src/StandardStreams.cpp && git diff --cached --stat
       - if: matrix.record
         run: sed -i '/^    stream->DiscardPushback();$/d' core/libs/prx/libc/src/StandardStreams.cpp && git diff | grep '^-    stream->DiscardPushback'
+      - if: matrix.guard
+        run: sed -i 's/if (!::__fwriting(handle)) {/{/' core/libs/prx/libc/src/StandardStreams.cpp && git diff | grep '^-.*__fwriting(handle)'
       - name: Configure
         run: |
           extra=()
@@ -71,7 +75,7 @@ jobs:
           ASAN_OPTIONS: detect_leaks=0
           UBSAN_OPTIONS: print_stacktrace=1:halt_on_error=1
         run: |
-          expect='${{ (matrix.before || matrix.record) && 'before' || 'after' }}'
+          expect='${{ (matrix.before || matrix.record || matrix.guard) && 'before' || 'after' }}'
           ctest --test-dir build --output-on-failure --parallel 4 --no-tests=error -R '^(file_streams|file_stream_status|file_position|guest_stream_purge|guest_standard_streams|guest_stream_status_pushback)' || [ "$expect" = before ]
           if [ "$RUNNER_OS" = Linux ]; then taskset -c 0 ctest --test-dir build --output-on-failure -R '^file_streams$' --repeat until-fail:3 || [ "$expect" = before ]; fi
       - name: Sequences
