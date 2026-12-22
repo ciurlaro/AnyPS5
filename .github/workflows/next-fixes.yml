@@ -1,0 +1,75 @@
+name: First pushback write
+on:
+  push:
+    branches: [ci/ungetc-first-write]
+permissions:
+  contents: read
+jobs:
+  test:
+    if: github.repository == 'ciurlaro/AnyPS5'
+    name: ${{ matrix.os }}${{ matrix.asan && ' asan' || '' }}${{ matrix.before && ' without the fix' || '' }}
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: ubuntu-24.04
+          - os: windows-latest
+          - os: ubuntu-24.04
+            asan: true
+          - os: ubuntu-24.04
+            before: true
+          - os: windows-latest
+            before: true
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+          fetch-depth: 6
+      - run: git submodule update --init --recursive --depth 1 --jobs 8
+      - if: runner.os == 'Linux'
+        run: |
+          options=(-o Dir::Etc::sourcelist=/etc/apt/sources.list.d/ubuntu.sources -o Dir::Etc::sourceparts=- -o Acquire::Retries=3 -o Acquire::http::Timeout=20)
+          sudo apt-get "${options[@]}" update -qq
+          sudo apt-get "${options[@]}" install -y ninja-build g++-14 libx11-dev libxext-dev libxrandr-dev libasound2-dev
+          echo CC=gcc-14 >> "$GITHUB_ENV"
+          echo CXX=g++-14 >> "$GITHUB_ENV"
+      - if: runner.os == 'Windows'
+        run: |
+          curl -fsSL -o "$RUNNER_TEMP/winlibs.zip" "https://github.com/brechtsanders/winlibs_mingw/releases/download/15.2.0posix-14.0.0-ucrt-r7/winlibs-x86_64-posix-seh-gcc-15.2.0-mingw-w64ucrt-14.0.0-r7.zip"
+          echo "cb2fbad6162540cdf5e1facdce08d4dac359e8cf64f7f696a99274291763b815  $RUNNER_TEMP/winlibs.zip" | sha256sum -c -
+          7z x "$RUNNER_TEMP/winlibs.zip" -oC:/winlibs > /dev/null
+          printf '%s\n' 'C:\winlibs\mingw64\bin' >> "$GITHUB_PATH"
+          echo CC=gcc >> "$GITHUB_ENV"
+          echo CXX=g++ >> "$GITHUB_ENV"
+          for prefix in ucrt64 mingw64; do
+            bundle="C:/Program Files/Git/$prefix/etc/ssl/certs/ca-bundle.crt"
+            if [ -f "$bundle" ]; then echo "SSL_CERT_FILE=$bundle" >> "$GITHUB_ENV"; break; fi
+          done
+      - if: matrix.before
+        run: git checkout 151dc7d383 -- core/libs/prx/libc/include/FileStream.hpp && git diff --cached --stat
+      - name: Configure
+        run: |
+          extra=()
+          if [ "${{ matrix.asan }}" = true ]; then extra=(-DANYPS5_ENABLE_ASAN=ON "-DCMAKE_C_FLAGS=-g1 -fsanitize=undefined -fno-sanitize=vptr" "-DCMAKE_CXX_FLAGS=-g1 -fsanitize=undefined -fno-sanitize=vptr"); fi
+          cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release -DBUILD_TESTING=ON -DCMAKE_C_COMPILER="$CC" -DCMAKE_CXX_COMPILER="$CXX" "${extra[@]}"
+      - name: Build
+        run: |
+          cmake --build build --parallel 4 --target cross_fuzz file_streams_tests file_stream_status_tests file_position_tests guest_stream_purge_tests guest_standard_stream_tests guest_stream_purge_restore_failure_tests guest_stream_status_pushback_tests > build.log 2>&1 || { grep -E 'error|undefined' build.log | head -40; tail -30 build.log; exit 1; }
+      - name: Tests
+        run: |
+          expect='${{ matrix.before && 'before' || 'after' }}'
+          ctest --test-dir build --output-on-failure --parallel 4 --no-tests=error -R '^(file_streams|file_stream_status|file_position|guest_stream_purge|guest_standard_streams|guest_stream_status_pushback)' || [ "$expect" = before ]
+          if [ "$RUNNER_OS" = Linux ]; then taskset -c 0 ctest --test-dir build --output-on-failure -R '^file_streams$' --repeat until-fail:3 || [ "$expect" = before ]; fi
+      - name: Sequences
+        run: |
+          fuzz=$PWD/$(find build -type f \( -name cross_fuzz -o -name cross_fuzz.exe \))
+          if [ "$RUNNER_OS" = Windows ]; then while read -r d; do PATH="$PWD/$d:$PATH"; done < <(find build -type f \( -name '*.dll' -o -name '*.prx' \) -exec dirname {} \; | sort -u | grep -v CMakeFiles); export PATH; fi
+          one() { "$fuzz" "$1" "$2" "$3" > "out.$1.$2" 2> "err.$1.$2" || echo "@EXIT $1 $2 $?" >> "out.$1.$2"; }
+          one stdio 0 3000 & one stdio 3000 6000 & one loose 0 1500 & one loose 1500 3000 & wait
+          wc -l out.*; grep -h '@EXIT' out.* || echo "no crash"; for e in err.*; do [ -s "$e" ] && { echo "$e"; tail -12 "$e"; }; done
+          echo BEGINDATA; cat out.* | xz -9 | base64 -w 200; echo ENDDATA
