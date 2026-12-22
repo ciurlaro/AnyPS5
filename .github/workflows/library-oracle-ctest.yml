@@ -1,7 +1,7 @@
-name: Library oracle CTest
+name: Library oracle old compare
 on:
   push:
-    branches: [ci/library-oracle-ctest-replay]
+    branches: [ci/library-oracle-old-compare]
 permissions:
   contents: read
 jobs:
@@ -41,44 +41,17 @@ jobs:
             bundle="C:/Program Files/Git/$prefix/etc/ssl/certs/ca-bundle.crt"
             if [ -f "$bundle" ]; then echo "SSL_CERT_FILE=$bundle" >> "$GITHUB_ENV"; break; fi
           done
+      - name: Restore the compare functions from before 9163
+        run: |
+          sed -i -E 's/return std::(memcmp|strcmp|strncmp)\((s1, s2(, n)?)\) == 0 \? 0 : ByteDifference\(.*$/return std::\1(\2);/' core/libs/prx/libc/src/Strings.cpp
+          git diff | tee old.diff
+          test "$(grep -c '^+    return std::' old.diff)" = 3
       - name: Build
         run: |
-          "$CXX" --version
           cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release -DBUILD_TESTING=ON -DCMAKE_C_COMPILER="$CC" -DCMAKE_CXX_COMPILER="$CXX"
           cmake --build build --parallel 4 --target library_oracle_replay
-      - name: Replay with only what the build produced
+      - name: Replay the old compare functions
         run: |
-          rm -rf ~/.cache/anyps5-library-oracle
-          ls build/core/libs/libs/unpatched
-          ctest --test-dir build -R '^library_oracle' --no-tests=error -V
-          ctest --test-dir build -R '^library_oracle' --no-tests=error -j4 --repeat until-fail:10 --output-on-failure
-      - name: The default build and the test selection include the replay
-        run: |
-          ninja -C build -t targets all > /dev/null
-          rm -f build/tools/library-oracle/library_oracle_replay*
-          ninja -C build -n all | tee dry.log | grep library_oracle_replay
-          py=python3; command -v python3 > /dev/null || py=python
-          "$py" tools/select_tests.py dump build graph.json
-          for f in core/libs/prx/libc/src/Strings.cpp core/libs/prx/libSceRtc/Export.cpp; do
-            echo "$f" > changed.txt
-            "$py" tools/select_tests.py explain graph.json changed.txt > explain.log
-            for t in library_oracle_measurements library_oracle_libc library_oracle_rtc; do grep -m1 "$t" explain.log; done
-          done
-          cmake --build build --parallel 4 --target library_oracle_replay
-      - name: Broken libraries must fail only their own family
-        run: |
-          sed -i 's/return std::strlen(s);/return std::strlen(s) + 1;/' core/libs/prx/libc/src/Strings.cpp
-          git diff --quiet && exit 1
-          cmake --build build --parallel 4 --target library_oracle_replay
-          rc=0; ctest --test-dir build -R '^library_oracle_(libc|rtc)$' --no-tests=error --output-on-failure > broken-libc.log 2>&1 || rc=$?
-          cat broken-libc.log; test "$rc" = 8; grep -q 'library_oracle_libc (Failed)' broken-libc.log; ! grep -q 'library_oracle_rtc (Failed)' broken-libc.log
-          git checkout -- core
-          sed -i 's/if (left.tick < right.tick) return -1;/if (left.tick < right.tick) return 1;/' core/libs/prx/libSceRtc/Export.cpp
-          git diff --quiet && exit 1
-          cmake --build build --parallel 4 --target library_oracle_replay
-          rc=0; ctest --test-dir build -R '^library_oracle_(libc|rtc)$' --no-tests=error --output-on-failure > broken-rtc.log 2>&1 || rc=$?
-          cat broken-rtc.log; test "$rc" = 8; grep -q 'library_oracle_rtc (Failed)' broken-rtc.log; ! grep -q 'library_oracle_libc (Failed)' broken-rtc.log
-      - name: Without the network the check fails instead of passing
-        run: |
-          rc=0; LIBRARY_ORACLE_CACHE="$PWD/empty-cache" HTTPS_PROXY=http://127.0.0.1:9 https_proxy=http://127.0.0.1:9 ctest --test-dir build -R '^library_oracle_(libc|rtc|measurements)$' --output-on-failure > offline.log 2>&1 || rc=$?
-          tail -20 offline.log; test "$rc" = 8
+          rc=0; ctest --test-dir build -R '^library_oracle_(libc|rtc)$' --no-tests=error --output-on-failure > old.log 2>&1 || rc=$?
+          cat old.log; echo "ctest exit $rc"
+          if [ "$RUNNER_OS" = Windows ]; then test "$rc" = 8; grep -q 'library_oracle_libc (Failed)' old.log; fi
