@@ -1,0 +1,24 @@
+name: Rerun probe
+on:
+  push:
+    branches: [ci/rerun-probe]
+permissions:
+  contents: read
+jobs:
+  eligibility:
+    runs-on: ubuntu-latest
+    timeout-minutes: 2
+    steps:
+      - run: echo "GATE-LINE"
+  windows:
+    needs: eligibility
+    runs-on: ubuntu-latest
+    timeout-minutes: 2
+    steps:
+      - run: echo "WINDOWS-LINE"
+  linux:
+    needs: eligibility
+    runs-on: ubuntu-latest
+    timeout-minutes: 2
+    steps:
+      - run: test "$GITHUB_RUN_ATTEMPT" -gt 1
