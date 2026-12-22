@@ -56,9 +56,11 @@ def store(family, path, data):
         partial = Path(output.name)
         output.write(data)
     try:
-        if not cached(family, path):
-            path.unlink(missing_ok=True)
+        try:
             partial.rename(path)
+        except FileExistsError:
+            if not cached(family, path):
+                partial.replace(path)
     except OSError:
         if not cached(family, path):
             raise

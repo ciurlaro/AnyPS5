@@ -185,7 +185,6 @@ class FetchTests(unittest.TestCase):
         rename = Path.rename
 
         def publish(partial, path, data):
-            self.assertFalse(path.exists())
             self.assertEqual(partial.read_bytes(), data)
             rename(partial, path)
 
@@ -193,14 +192,16 @@ class FetchTests(unittest.TestCase):
             with self.subTest(stored=stored):
                 self.store(stored, publish)
 
-    def test_a_complete_file_from_another_run_is_kept(self):
-        self.store(b"# console-oracle golden v1\n", lambda *_: self.fail("replaced a complete file"))
-
+    def test_a_file_from_another_run_is_kept_only_when_complete(self):
         def lose(partial, path, data):
-            path.write_bytes(data)
+            path.write_bytes(self.other)
             raise FileExistsError(str(path))
 
-        self.store(None, lose)
+        for other, replaced in ((b"# console-oracle golden v1\n", 0), (b"older measurements", 1)):
+            self.other = other
+            with self.subTest(other=other), mock.patch.object(Path, "replace", autospec=True, side_effect=Path.replace) as replace:
+                self.store(None, lose)
+                self.assertEqual(replace.call_count, replaced)
 
     def test_a_refused_rename_without_a_complete_file_fails(self):
         def refuse(partial, path, data):
