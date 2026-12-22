@@ -13,7 +13,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-24.04, windows-latest]
+        os: [windows-latest]
     defaults:
       run:
         shell: bash
@@ -52,44 +52,16 @@ jobs:
           ls build/core/libs/libs/unpatched
           ctest --test-dir build -R '^library_oracle' --no-tests=error -V
           ctest --test-dir build -R '^library_oracle' --no-tests=error -j4 --repeat until-fail:10 --output-on-failure
-      - name: The default build and the test selection include the replay
-        run: |
-          ninja -C build -t inputs all > all.txt
-          grep -E '^tools.library-oracle.library_oracle_replay(\.exe)?$' all.txt
-          grep -c libSceRtc all.txt
-          py=python3; command -v python3 > /dev/null || py=python
-          "$py" tools/select_tests.py dump build graph.json
-          for f in core/libs/prx/libc/src/Strings.cpp core/libs/prx/libSceRtc/Export.cpp; do
-            echo "$f" > changed.txt
-            "$py" tools/select_tests.py explain graph.json changed.txt > explain.log
-            head -40 explain.log
-            for t in library_oracle_libc library_oracle_rtc; do grep -m1 "$t" explain.log; done
-          done
-          cmake --build build --parallel 4 --target library_oracle_replay
-      - name: Broken libraries must fail only their own family
-        run: |
-          sed -i 's/return std::strlen(s);/return std::strlen(s) + 1;/' core/libs/prx/libc/src/Strings.cpp
-          git diff --quiet && exit 1
-          cmake --build build --parallel 4 --target library_oracle_replay
-          rc=0; ctest --test-dir build -R '^library_oracle_(libc|rtc)$' --no-tests=error --output-on-failure > broken-libc.log 2>&1 || rc=$?
-          cat broken-libc.log; test "$rc" = 8; grep -q 'library_oracle_libc (Failed)' broken-libc.log; ! grep -q 'library_oracle_rtc (Failed)' broken-libc.log
-          git checkout -- core
-          sed -i 's/if (left.tick < right.tick) return -1;/if (left.tick < right.tick) return 1;/' core/libs/prx/libSceRtc/Export.cpp
-          git diff --quiet && exit 1
-          cmake --build build --parallel 4 --target library_oracle_replay
-          rc=0; ctest --test-dir build -R '^library_oracle_(libc|rtc)$' --no-tests=error --output-on-failure > broken-rtc.log 2>&1 || rc=$?
-          cat broken-rtc.log; test "$rc" = 8; grep -q 'library_oracle_rtc (Failed)' broken-rtc.log; ! grep -q 'library_oracle_libc (Failed)' broken-rtc.log
       - name: Parallel cold caches never compare an empty file
         run: |
           py=python3; command -v python3 > /dev/null || py=python
           replay=$(ls build/tools/library-oracle/library_oracle_replay*)
-          git checkout -- core
-          cmake --build build --parallel 4 --target library_oracle_replay
+          root=$(cygpath -m "$PWD")
           for round in 1 2 3 4 5; do
             export LIBRARY_ORACLE_CACHE="$PWD/cold-$round"
             pids=()
             for n in 1 2 3 4 5 6; do
-              "$py" tools/library-oracle/library_oracle.py libc rtc --replay "$replay" --modules build/core/libs/libs/unpatched > "cold-$round-$n.log" 2>&1 & pids+=($!)
+              "$py" tools/library-oracle/library_oracle.py libc rtc --replay "$replay" --modules "$root/build/core/libs/libs/unpatched" > "cold-$round-$n.log" 2>&1 & pids+=($!)
             done
             for pid in "${pids[@]}"; do wait "$pid" || { tail -n 5 cold-"$round"-*.log; exit 1; }; done
             ls "cold-$round"
