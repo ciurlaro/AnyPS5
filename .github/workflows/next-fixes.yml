@@ -1,0 +1,91 @@
+name: Next fixes
+on:
+  push:
+    branches: [ci/next-fixes]
+permissions:
+  contents: read
+jobs:
+  test:
+    if: github.repository == 'ciurlaro/AnyPS5'
+    name: ${{ matrix.part }} ${{ matrix.os }}
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 90
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04, windows-latest]
+        part: [tests, old-code]
+        exclude:
+          - os: windows-latest
+            part: old-code
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+          fetch-depth: 6
+      - run: git submodule update --init --recursive --depth 1 --jobs 8
+      - if: runner.os == 'Linux'
+        run: |
+          options=(-o Dir::Etc::sourcelist=/etc/apt/sources.list.d/ubuntu.sources -o Dir::Etc::sourceparts=-)
+          sudo apt-get "${options[@]}" update -qq
+          sudo apt-get "${options[@]}" install -y ninja-build g++-14 libx11-dev libxext-dev libxrandr-dev libasound2-dev
+          echo CC=gcc-14 >> "$GITHUB_ENV"
+          echo CXX=g++-14 >> "$GITHUB_ENV"
+      - if: runner.os == 'Windows'
+        run: |
+          curl -fsSL -o "$RUNNER_TEMP/winlibs.zip" "https://github.com/brechtsanders/winlibs_mingw/releases/download/15.2.0posix-14.0.0-ucrt-r7/winlibs-x86_64-posix-seh-gcc-15.2.0-mingw-w64ucrt-14.0.0-r7.zip"
+          echo "cb2fbad6162540cdf5e1facdce08d4dac359e8cf64f7f696a99274291763b815  $RUNNER_TEMP/winlibs.zip" | sha256sum -c -
+          7z x "$RUNNER_TEMP/winlibs.zip" -oC:/winlibs > /dev/null
+          printf '%s\n' 'C:\winlibs\mingw64\bin' >> "$GITHUB_PATH"
+          echo CC=gcc >> "$GITHUB_ENV"
+          echo CXX=g++ >> "$GITHUB_ENV"
+          for prefix in ucrt64 mingw64; do
+            bundle="C:/Program Files/Git/$prefix/etc/ssl/certs/ca-bundle.crt"
+            if [ -f "$bundle" ]; then echo "SSL_CERT_FILE=$bundle" >> "$GITHUB_ENV"; break; fi
+          done
+      - name: Configure
+        run: cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release -DBUILD_TESTING=ON -DCMAKE_C_COMPILER="$CC" -DCMAKE_CXX_COMPILER="$CXX"
+      - name: Build
+        if: matrix.part == 'tests'
+        run: |
+          targets=$(ninja -C build -t targets all | tr -d '\r' | grep -oE '^(guest_(directory[a-z_]*|windows_directory_link_types|kernel_app_archive|app_archive|apr_archive|opendir2|fdopendir|scandir|sce_net[a-z_]*|net_[a-z0-9_]*|tcp|poll|udp[a-z_]*|select[a-z_]*|socket_[a-z_]*|datagram_receive|raise_in_socket_wait)|net_[a-z0-9_]*)_tests: phony' | cut -d: -f1 | sort -u)
+          echo $targets
+          cmake --build build --parallel 4 --target $targets
+      - name: Directory tests
+        if: "!cancelled() && matrix.part == 'tests'"
+        run: ctest --test-dir build -R '^guest_(directory|windows_directory_link_types|kernel_app_archive|app_archive|apr_archive|opendir2$|fdopendir$|scandir)' --no-tests=error --repeat until-fail:3 --output-on-failure
+      - name: Network tests
+        if: "!cancelled() && matrix.part == 'tests'"
+        run: ctest --test-dir build -R '^(guest_(sce_net|net_|tcp$|poll$|udp|select|socket_|datagram_|raise_in_socket_wait_)|net_)' --no-tests=error --repeat until-fail:3 --output-on-failure
+      - name: Old code must fail the new tests
+        if: matrix.part == 'old-code'
+        run: |
+          links=$(git log --format=%H --grep='list linked app0 entries' -1)
+          epoll=$(git log --format=%H --grep='wait on a stream socket' -1)
+          reset=$(git log --format=%H --grep='report EPIPE for a stream' -1)
+          old() {
+            git show "$1" -- "$4" | git apply -R
+            cmake --build build --parallel 4 --target "$2" > build.log 2>&1 || { tail -40 build.log; exit 1; }
+            ctest --test-dir build -R "$3" --no-tests=error --output-on-failure > old.log 2>&1 && status=0 || status=$?
+            cat old.log
+            git checkout -q -- core
+            test "$status" -ne 0
+          }
+          edited() {
+            sed -i "$2" "$1"
+            git diff --stat | grep "$(basename "$1")"
+            cmake --build build --parallel 4 --target guest_sce_net_tests > build.log 2>&1 || { tail -40 build.log; exit 1; }
+            ctest --test-dir build -R '^guest_sce_net$' --no-tests=error --output-on-failure > old.log 2>&1 && status=0 || status=$?
+            cat old.log
+            git checkout -q -- core
+            test "$status" -ne 0
+          }
+          edited core/libs/prx/libSceNet/Export.cpp 's/? KernelSocketNeverConnected_nid_no_patch(watches\[index\].descriptor)/? false/'
+          edited core/libs/prx/libkernel/Socket/src/Udp.cpp 's/^    return !socket->receiveShut;$/    return true;/'
+          old "$epoll" guest_sce_net_tests '^guest_sce_net$' core/libs/prx/libSceNet/Export.cpp
+          old "$reset" guest_sce_net_tests '^guest_sce_net$' core/libs/prx/libSceNet/Export.cpp
+          old "$links" guest_directory_link_type_tests '^guest_directory_link_types$' core/libs/prx/libc/src/Directory.cpp
+          old "$links" guest_directory_link_type_tests '^guest_directory_link_types_archive$' core/libs/prx/libkernel/File/src/DirectoryDescriptor.cpp
