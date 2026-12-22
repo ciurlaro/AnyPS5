@@ -1,0 +1,12 @@
+name: overlap probe
+on: {push: {branches: [ci/import-verdict-probe]}}
+permissions: {contents: read, checks: write}
+jobs:
+  probe:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v7
+      - run: python3 tools/tests/test_import_evidence.py && python3 tools/tests/test_pr_ready.py
+      - env: {GH_TOKEN: "${{ github.token }}"}
+        run: python3 probe.py
