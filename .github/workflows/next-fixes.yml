@@ -1,59 +1,35 @@
-name: Thread sanitizer
+name: Next fixes probe
 on:
   push:
-    branches: [ci/thread-sanitizer]
+    branches: [ci/tsan-print]
 permissions:
   contents: read
+  actions: read
 jobs:
-  tsan:
-    if: github.repository == 'ciurlaro/AnyPS5'
-    name: tsan ${{ matrix.shard }}
-    runs-on: ubuntu-latest
-    timeout-minutes: 120
-    strategy:
-      fail-fast: false
-      matrix:
-        shard: [0, 1, 2]
+  print:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
     steps:
-      - uses: actions/checkout@v7
-        with:
-          persist-credentials: false
-      - run: git submodule update --init --recursive --depth 1 --jobs 8
-      - run: |
-          sudo apt-get update -qq
-          sudo apt-get install -y --no-install-recommends ninja-build libx11-dev libxext-dev libxrandr-dev libasound2-dev libpulse-dev
-          sudo sysctl vm.mmap_rnd_bits=28
-      - run: >-
-          cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release -DBUILD_TESTING=ON -DCMAKE_C_COMPILER=gcc -DCMAKE_CXX_COMPILER=g++ -DANYPS5_ENABLE_TSAN=ON
-          -DCMAKE_C_FLAGS=-g1 -DCMAKE_CXX_FLAGS=-g1
-      - name: Build this shard
+      - name: Print
         run: |
-          ninja -C build -t targets all | cut -d: -f1 > known.txt
-          awk 'NR % 3 == ${{ matrix.shard }}' probe/targets.txt | grep -xFf - known.txt | sort -u > mine.txt
-          wc -l mine.txt
-          xargs cmake --build build --parallel 4 -- -k 0 < mine.txt > build.log 2>&1 || grep -E 'FAILED|error:' build.log | head -20
-      - name: Run it
-        env:
-          TSAN_OPTIONS: halt_on_error=0:exitcode=66:history_size=4:second_deadlock_stack=1
-          APS5_SKIP_TIMING_TESTS: 1
-        run: |
-          mkdir -p logs
-          ctest --test-dir build --show-only=json-v1 > tests.json
-          python3 - <<'P' > names.txt
-          import json, os
-          for t in json.load(open("tests.json"))["tests"]:
-              c = t.get("command")
-              if c and os.path.basename(c[0]).endswith("_tests") and os.path.exists(c[0]) and not t["name"].endswith("_patched"):
-                  print("^" + t["name"].replace("+", "\\+") + "$")
+          gh run download 51043194485 --dir out
+          find out -type f | xargs ls -la
+          cat > p.py <<'P'
+          import glob,re,collections
+          seen=collections.Counter()
+          for f in sorted(glob.glob('out/**/*',recursive=True)):
+              try: t=open(f,errors='replace').read()
+              except Exception: continue
+              for m in re.finditer(r'(?:^\d+: )?WARNING: ThreadSanitizer.*?SUMMARY: ThreadSanitizer[^\n]*',t,re.S|re.M):
+                  r=m.group(0); s=r[r.rindex('SUMMARY'):]
+                  if re.search(r'libav|pulse|refstruct',s): continue
+                  k=re.sub(r'0x[0-9a-f]+|BuildId[^)]*','',s); seen[k]+=1
+                  if seen[k]>2: continue
+                  print('=====REPORT',f)
+                  for l in r.splitlines()[:75]:
+                      print('R| '+re.sub(r'\(BuildId[^)]*\)','',l.replace('/home/runner/work/AnyPS5/AnyPS5/',''))[:230])
           P
-          wc -l names.txt
-          split -l 60 names.txt part.
-          for part in part.*; do ctest --test-dir build -R "$(paste -sd'|' "$part")" -j4 --timeout 120 --output-on-failure >> ctest.log 2>&1 || true; done
-          grep -E 'tests passed|\*\*\*' ctest.log | sed 's/\.\.\.*/ /' | sort -k5 | head -150
-          echo ==== SUMMARIES
-          grep 'SUMMARY: ThreadSanitizer' ctest.log | sort | uniq -c | sort -rn | head -80
-      - uses: actions/upload-artifact@v5
-        if: always()
-        with:
-          name: tsan-${{ matrix.shard }}
-          path: ctest.log
+          python3 p.py
