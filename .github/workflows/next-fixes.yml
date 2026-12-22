@@ -1,0 +1,59 @@
+name: Next fixes
+on:
+  push:
+    branches: [ci/next-http]
+permissions:
+  contents: read
+jobs:
+  test:
+    if: github.repository == 'ciurlaro/AnyPS5'
+    name: ${{ matrix.os }}
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 90
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04, windows-latest]
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+          fetch-depth: 8
+      - run: git submodule update --init --recursive --depth 1 --jobs 8
+      - if: runner.os == 'Linux'
+        run: |
+          options=(-o Dir::Etc::sourcelist=/etc/apt/sources.list.d/ubuntu.sources -o Dir::Etc::sourceparts=-)
+          sudo apt-get "${options[@]}" update -qq
+          sudo apt-get "${options[@]}" install -y ninja-build g++-14 libx11-dev libxext-dev libxrandr-dev libasound2-dev
+          echo CC=gcc-14 >> "$GITHUB_ENV"
+          echo CXX=g++-14 >> "$GITHUB_ENV"
+      - if: runner.os == 'Windows'
+        run: |
+          curl -fsSL -o "$RUNNER_TEMP/winlibs.zip" "https://github.com/brechtsanders/winlibs_mingw/releases/download/15.2.0posix-14.0.0-ucrt-r7/winlibs-x86_64-posix-seh-gcc-15.2.0-mingw-w64ucrt-14.0.0-r7.zip"
+          echo "cb2fbad6162540cdf5e1facdce08d4dac359e8cf64f7f696a99274291763b815  $RUNNER_TEMP/winlibs.zip" | sha256sum -c -
+          7z x "$RUNNER_TEMP/winlibs.zip" -oC:/winlibs > /dev/null
+          printf '%s\n' 'C:\winlibs\mingw64\bin' >> "$GITHUB_PATH"
+          echo CC=gcc >> "$GITHUB_ENV"
+          echo CXX=g++ >> "$GITHUB_ENV"
+          for prefix in ucrt64 mingw64; do
+            bundle="C:/Program Files/Git/$prefix/etc/ssl/certs/ca-bundle.crt"
+            if [ -f "$bundle" ]; then echo "SSL_CERT_FILE=$bundle" >> "$GITHUB_ENV"; break; fi
+          done
+      - name: Configure
+        run: cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release -DBUILD_TESTING=ON -DCMAKE_C_COMPILER="$CC" -DCMAKE_CXX_COMPILER="$CXX"
+      - name: Build
+        run: cmake --build build --parallel 4 --target guest_http2_transport_tests guest_http2_tests guest_http2_guest_pointer_tests guest_sce_net_tests
+      - name: HTTP and network tests
+        run: ctest --test-dir build -R '^(guest_http2|guest_sce_net$)' --no-tests=error --repeat until-fail:5 --output-on-failure
+      - name: Old HTTP code must fail the new case
+        run: |
+          sed -i 's/count == ConnectionReset || count == BrokenPipe/count == ConnectionReset/' core/libs/prx/libSceHttp2/Transport.cpp
+          git diff --stat | grep Transport.cpp
+          cmake --build build --parallel 4 --target guest_http2_transport_tests > build.log 2>&1 || { tail -40 build.log; exit 1; }
+          ctest --test-dir build -R '^guest_http2' --no-tests=error --output-on-failure > old.log 2>&1 && status=0 || status=$?
+          cat old.log
+          test "$status" -ne 0
+          grep -q 'write failed; console error mapping is unknown' old.log
