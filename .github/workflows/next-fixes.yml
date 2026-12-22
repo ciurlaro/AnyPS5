@@ -1,0 +1,89 @@
+name: Next fixes
+on:
+  push:
+    branches: [ci/slot-bytes]
+permissions:
+  contents: read
+jobs:
+  test:
+    if: github.repository == 'ciurlaro/AnyPS5'
+    name: ${{ matrix.os }}${{ matrix.asan && ' asan' || '' }}
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 90
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: ubuntu-24.04
+            asan: true
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+          fetch-depth: 4
+      - run: git submodule update --init --recursive --depth 1 --jobs 8
+      - if: runner.os == 'Linux'
+        run: |
+          options=(-o Dir::Etc::sourcelist=/etc/apt/sources.list.d/ubuntu.sources -o Dir::Etc::sourceparts=- -o Acquire::Retries=3 -o Acquire::http::Timeout=20)
+          sudo apt-get "${options[@]}" update -qq
+          sudo apt-get "${options[@]}" install -y ninja-build g++-14 libx11-dev libxext-dev libxrandr-dev libasound2-dev
+          echo CC=gcc-14 >> "$GITHUB_ENV"
+          echo CXX=g++-14 >> "$GITHUB_ENV"
+      - if: runner.os == 'Windows'
+        run: |
+          curl -fsSL -o "$RUNNER_TEMP/winlibs.zip" "https://github.com/brechtsanders/winlibs_mingw/releases/download/15.2.0posix-14.0.0-ucrt-r7/winlibs-x86_64-posix-seh-gcc-15.2.0-mingw-w64ucrt-14.0.0-r7.zip"
+          echo "cb2fbad6162540cdf5e1facdce08d4dac359e8cf64f7f696a99274291763b815  $RUNNER_TEMP/winlibs.zip" | sha256sum -c -
+          7z x "$RUNNER_TEMP/winlibs.zip" -oC:/winlibs > /dev/null
+          printf '%s\n' 'C:\winlibs\mingw64\bin' >> "$GITHUB_PATH"
+          echo CC=gcc >> "$GITHUB_ENV"
+          echo CXX=g++ >> "$GITHUB_ENV"
+          for prefix in ucrt64 mingw64; do
+            bundle="C:/Program Files/Git/$prefix/etc/ssl/certs/ca-bundle.crt"
+            if [ -f "$bundle" ]; then echo "SSL_CERT_FILE=$bundle" >> "$GITHUB_ENV"; break; fi
+          done
+      - name: Configure
+        run: |
+          extra=()
+          if [ "${{ matrix.asan }}" = true ]; then extra=(-DANYPS5_ENABLE_ASAN=ON "-DCMAKE_C_FLAGS=-g1 -fsanitize=undefined -fno-sanitize=vptr" "-DCMAKE_CXX_FLAGS=-g1 -fsanitize=undefined -fno-sanitize=vptr"); fi
+          cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release -DBUILD_TESTING=ON -DCMAKE_C_COMPILER="$CC" -DCMAKE_CXX_COMPILER="$CXX" "${extra[@]}"
+      - name: Build
+        run: cmake --build build --parallel 4 --target guest_freetype_ot_tests
+      - name: Unchanged test repeated
+        env:
+          ASAN_OPTIONS: detect_leaks=0
+          UBSAN_OPTIONS: print_stacktrace=1:halt_on_error=1
+        run: |
+          grep -m1 'model name' /proc/cpuinfo
+          for n in $(seq 1 45); do ctest --test-dir build -R '^guest_freetype_ot(_patched)?$' --no-tests=error -j2 --output-on-failure 2>&1 | grep -E 'Test +#|FT_INT_MAX' | sed 's/  *[0-9.]* sec//; s/^[0-9]*.[0-9]* //' ; done | sort | uniq -c
+      - name: Dump only on failure
+        if: "!cancelled()"
+        env:
+          ASAN_OPTIONS: detect_leaks=0
+          UBSAN_OPTIONS: print_stacktrace=1:halt_on_error=1
+        run: |
+          python3 - <<'PY'
+          p="core/libs/tests/GuestFreeTypeOt.cpp"; s=open(p).read()
+          o="        Require(std::memcmp(&rendered, slot, sizeof(rendered)) == 0 && std::equal("
+          assert s.count(o)==1
+          s=s.replace(o,"        if (std::memcmp(&rendered, slot, sizeof(rendered)) != 0 || !std::equal(pixels.begin(), pixels.end(), slot->bitmap.buffer)) DumpSlot(&rendered, slot, pixels);\n"+o)
+          i=s.index("void Emboldening() {")
+          s=s[:i]+"""[[gnu::noinline]] void DumpSlot(const void* left, const void* right, const std::vector<unsigned char>& pixels) {
+              const auto* a = static_cast<const unsigned char*>(left);
+              const auto* b = static_cast<const unsigned char*>(right);
+              std::printf("PROBE bytes:");
+              for (std::size_t i = 0; i < sizeof(FreeType::GuestGlyphSlotRec); ++i) if (a[i] != b[i]) std::printf(" %zu(%02x>%02x)", i, a[i], b[i]);
+              const auto* buffer = static_cast<const FreeType::GuestGlyphSlotRec*>(right)->bitmap.buffer;
+              std::printf(" pixels:");
+              for (std::size_t i = 0; i < pixels.size(); ++i) if (pixels[i] != buffer[i]) std::printf(" %zu(%02x>%02x)", i, pixels[i], buffer[i]);
+              std::printf(" of %zu\\n", pixels.size());
+              std::fflush(stdout);
+          }
+
+          """.replace("\n          ","\n")+s[i:]
+          open(p,"w").write(s)
+          PY
+          cmake --build build --parallel 4 --target guest_freetype_ot_tests > build.log 2>&1 || { tail -30 build.log; exit 1; }
+          for n in $(seq 1 45); do ctest --test-dir build -R '^guest_freetype_ot(_patched)?$' --no-tests=error -j2 --output-on-failure 2>&1 | grep -E 'Test +#|FT_INT_MAX|PROBE' | sed 's/  *[0-9.]* sec//' ; done | sort | uniq -c
