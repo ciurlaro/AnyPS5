@@ -20,7 +20,7 @@ F(FileStream*, fopen, const char*, const char*); F(int, fclose, FileStream*); F(
 F(std::size_t, fread, void*, std::size_t, std::size_t, FileStream*); F(std::size_t, fwrite, const void*, std::size_t, std::size_t, FileStream*);
 F(int, fgetc, FileStream*); F(int, fputc, int, FileStream*); F(char*, fgets, char*, int, FileStream*); F(int, fputs, const char*, FileStream*); F(int, ungetc, int, FileStream*);
 F(int, fseek, FileStream*, std::int64_t, int); F(std::int64_t, ftell, FileStream*); F(void, rewind, FileStream*); F(int, fflush, FileStream*); F(int, feof, FileStream*); F(int, ferror, FileStream*); F(void, clearerr, FileStream*);
-F(int, setvbuf, FileStream*, char*, int, std::size_t); F(int, fgetpos, FileStream*, std::int64_t*); F(int, fsetpos, FileStream*, const std::int64_t*); F(std::int64_t, getline, char**, std::size_t*, FileStream*); F(void, free, void*);
+F(int, fpurge, FileStream*); F(int, setvbuf, FileStream*, char*, int, std::size_t); F(int, fgetpos, FileStream*, std::int64_t*); F(int, fsetpos, FileStream*, const std::int64_t*); F(std::int64_t, getline, char**, std::size_t*, FileStream*); F(void, free, void*);
 F(int, fprintf, FileStream*, const char*, ...); F(int, fscanf, FileStream*, const char*, ...); F(int, snprintf, char*, std::size_t, const char*, ...); F(int, sscanf, const char*, const char*, ...); F(int, swprintf, char16_t*, std::size_t, const char16_t*, ...);
 F(std::int32_t, fgetwc, FileStream*); F(int, fputwc, char16_t, FileStream*); F(std::int32_t, ungetwc, std::int32_t, FileStream*);
 F(double, strtod, const char*, char**); F(float, strtof, const char*, char**); F(long double, strtold, const char*, char**); F(std::int64_t, strtol, const char*, char**, int); F(std::uint64_t, strtoul, const char*, char**, int);
@@ -57,7 +57,7 @@ static void Stdio(int id, bool strict) {
         case 2: Out("fgetc=%d", fgetc_nid_postfix(f)); pushed = false; break;
         case 3: case 4: { unsigned m = 2 + N(60); std::memset(b, 0, 80); char* r = fgets_nid_postfix(b, m, f); Out("fgets %u=%d[%s]", m, r != nullptr, r ? b : ""); pushed = false; break; }
         case 5: { if (strict && pushed) break; int c = 'A' + N(26); Out("ungetc %c=%d", c, ungetc_nid_postfix(c, f)); pushed = true; break; }
-        case 6: Out("fgetc=%d", fgetc_nid_postfix(f)); pushed = false; break;
+        case 6: if (strict) Out("fgetc=%d", fgetc_nid_postfix(f)); else if (N(4) == 0) Out("fpurge=%d", fpurge_nid_postfix(f)); else { int m = N(3); std::size_t z = m == 2 ? 0 : 2 + N(2990); Out("setvbuf %d %zu=%d", m, z, setvbuf_nid_postfix(f, N(2) ? nullptr : buffer, m, z)); } pushed = false; break;
         case 7: case 8: { std::string s = Text(z); Out("fwrite %u=%zu", z, fwrite_nid_postfix(s.data(), 1, s.size(), f)); break; }
         case 9: { int c = N(256); Out("fputc %d=%d", c, fputc_nid_postfix(c, f)); break; }
         case 10: if (N(2)) { std::string s = Text(1 + N(30)); Out("fputs=%d", fputs_nid_postfix(s.c_str(), f) >= 0); } else Out("fprintf=%d", fprintf_nid_postfix(f, "%d|%s\n", static_cast<int>(N(9999)), "xy")); break;

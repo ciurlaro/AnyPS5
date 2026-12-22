@@ -1,13 +1,13 @@
-name: First pushback write
+name: Setvbuf after pushback
 on:
   push:
-    branches: [ci/ungetc-first-write]
+    branches: [ci/setvbuf-pushback]
 permissions:
   contents: read
 jobs:
   test:
     if: github.repository == 'ciurlaro/AnyPS5'
-    name: ${{ matrix.os }}${{ matrix.asan && ' asan' || '' }}${{ matrix.before && ' without the fix' || '' }}${{ matrix.eof && ' without the end-of-file part' || '' }}
+    name: ${{ matrix.os }}${{ matrix.asan && ' asan' || '' }}${{ matrix.before && ' without the fix' || '' }}${{ matrix.record && ' keeping the record' || '' }}
     runs-on: ${{ matrix.os }}
     timeout-minutes: 60
     strategy:
@@ -23,7 +23,9 @@ jobs:
           - os: windows-latest
             before: true
           - os: ubuntu-24.04
-            eof: true
+            record: true
+          - os: windows-latest
+            record: true
     defaults:
       run:
         shell: bash
@@ -53,9 +55,9 @@ jobs:
             if [ -f "$bundle" ]; then echo "SSL_CERT_FILE=$bundle" >> "$GITHUB_ENV"; break; fi
           done
       - if: matrix.before
-        run: git checkout 151dc7d383 -- core/libs/prx/libc/include/FileStream.hpp && git diff --cached --stat
-      - if: matrix.eof
-        run: sed -i '/_flags &= ~_IO_EOF_SEEN/d' core/libs/prx/libc/include/FileStream.hpp && git diff --stat | grep FileStream
+        run: git checkout HEAD~4 -- core/libs/prx/libc/src/StandardStreams.cpp && git diff --cached --stat
+      - if: matrix.record
+        run: sed -i '/^    stream->ClearPushback();$/d' core/libs/prx/libc/src/StandardStreams.cpp && git diff | grep '^-    stream->ClearPushback'
       - name: Configure
         run: |
           extra=()
@@ -69,7 +71,7 @@ jobs:
           ASAN_OPTIONS: detect_leaks=0
           UBSAN_OPTIONS: print_stacktrace=1:halt_on_error=1
         run: |
-          expect='${{ (matrix.before || matrix.eof) && 'before' || 'after' }}'
+          expect='${{ (matrix.before || matrix.record) && 'before' || 'after' }}'
           ctest --test-dir build --output-on-failure --parallel 4 --no-tests=error -R '^(file_streams|file_stream_status|file_position|guest_stream_purge|guest_standard_streams|guest_stream_status_pushback)' || [ "$expect" = before ]
           if [ "$RUNNER_OS" = Linux ]; then taskset -c 0 ctest --test-dir build --output-on-failure -R '^file_streams$' --repeat until-fail:3 || [ "$expect" = before ]; fi
       - name: Sequences
@@ -80,6 +82,6 @@ jobs:
           fuzz=$PWD/$(find build -type f \( -name cross_fuzz -o -name cross_fuzz.exe \))
           if [ "$RUNNER_OS" = Windows ]; then while read -r d; do PATH="$PWD/$d:$PATH"; done < <(find build -type f \( -name '*.dll' -o -name '*.prx' \) -exec dirname {} \; | sort -u | grep -v CMakeFiles); export PATH; fi
           one() { "$fuzz" "$1" "$2" "$3" > "out.$1.$2" 2> "err.$1.$2" || echo "@EXIT $1 $2 $?" >> "out.$1.$2"; }
-          one stdio 0 3000 & one stdio 3000 6000 & one loose 0 1500 & one loose 1500 3000 & wait
+          one stdio 0 1000 & one stdio 1000 2000 & one loose 0 3000 & one loose 3000 6000 & wait
           wc -l out.*; grep -h '@EXIT' out.* || echo "no crash"; for e in err.*; do [ -s "$e" ] && { echo "$e"; tail -12 "$e"; }; done
           echo BEGINDATA; cat out.* | xz -9 | base64 -w 200; echo ENDDATA
