@@ -27,8 +27,8 @@ F(double, strtod, const char*, char**); F(float, strtof, const char*, char**); F
 F(std::size_t, strftime, char*, std::size_t, const char*, const GuestTm*); F(GuestTm*, gmtime_r, const std::int64_t*, GuestTm*); F(std::int64_t, timegm, GuestTm*); F(std::int64_t, mktime, GuestTm*); F(GuestTm*, localtime_r, const std::int64_t*, GuestTm*); F(char*, asctime, const GuestTm*);
 F(int*, __error, void);
 F(int, open, const char*, int, int); F(int, close, int); F(std::int64_t, read, int, void*, std::uint64_t); F(std::int64_t, write, int, const char*, std::int64_t); F(std::int64_t, lseek, int, std::int64_t, int);
-F(std::int64_t, pread, int, void*, std::size_t, std::int64_t); F(std::int64_t, pwrite, int, const void*, std::size_t, std::int64_t); F(std::int64_t, readv, int, const Iov*, int); F(std::int64_t, writev, int, const Iov*, int);
-F(int, ftruncate, int, std::int64_t); F(int, truncate, const char*, std::int64_t); F(int, dup, int); F(int, dup2, int, int); F(int, fcntl, int, int, ...); F(int, fstat, int, void*); F(int, stat, const char*, void*); F(int, lstat, const char*, void*);
+F(std::int64_t, pread, int, void*, std::size_t, std::int64_t); F(std::int64_t, pwrite_nid_disambig1, int, const void*, std::size_t, std::int64_t); F(std::int64_t, readv, int, const Iov*, int); F(std::int64_t, writev, int, const Iov*, int);
+F(int, ftruncate, int, std::int64_t); F(int, truncate, const char*, std::int64_t); F(int, dup, int); F(int, dup2, int, int); F(int, fcntl, int, int, ...); F(std::int64_t, fstat_nid_disambig1, int, void*); F(int, stat, const char*, void*); F(int, lstat, const char*, void*);
 F(int, unlink, const char*); F(int, rename, const char*, const char*); F(int, remove, const char*); F(int, mkdir, const char*, std::uint16_t); F(int, rmdir, const char*); F(int, access, const char*, int); F(int, chmod, const char*, int); F(int, fsync, int);
 F(void*, opendir, const char*); F(Entry*, readdir, void*); F(int, closedir, void*);
 }
@@ -86,13 +86,13 @@ static void Files(int id) {
         Guard([&] { switch (op) {
         case 0: case 1: case 2: case 3: { int fl = flags[N(15)]; if (fd[k] >= 0) { close_nid_postfix(fd[k]); E() = 0; } fd[k] = open_nid_postfix(p, fl, 0666); Out("%d:open %s %x=%d", k, p, fl, fd[k] >= 0); break; }
         case 4: { int r = close_nid_postfix(fd[k]); fd[k] = -1; Out("%d:close=%d", k, r); break; }
-        case 5: case 6: { std::memset(b, 0, 200); auto r = read_nid_postfix(fd[k], b, z); if (fd[k] >= 0) { std::memset(st, 0, 512); if (!fstat_nid_postfix(fd[k], st) && Stat(0, st) == "dir") { Out("%d:readdir", k); break; } } Out("%d:read %u=%d[%.*s]", k, z, static_cast<int>(r), r > 0 ? static_cast<int>(r) : 0, b); break; }
+        case 5: case 6: { std::memset(b, 0, 200); auto r = read_nid_postfix(fd[k], b, z); if (fd[k] >= 0) { std::memset(st, 0, 512); if (!fstat_nid_disambig1_nid_postfix(fd[k], st) && Stat(0, st) == "dir") { Out("%d:readdir", k); break; } } Out("%d:read %u=%d[%.*s]", k, z, static_cast<int>(r), r > 0 ? static_cast<int>(r) : 0, b); break; }
         case 7: case 8: { std::string s = Text(z); Out("%d:write %u=%d", k, z, static_cast<int>(write_nid_postfix(fd[k], s.data(), z))); break; }
         case 9: case 10: { int w = N(4); Out("%d:lseek %d,%d=%d", k, static_cast<int>(o), w, static_cast<int>(lseek_nid_postfix(fd[k], o, w))); break; }
         case 11: { std::memset(b, 0, 200); auto r = pread_nid_postfix(fd[k], b, z, o); Out("%d:pread %u,%d=%d[%.*s]", k, z, static_cast<int>(o), static_cast<int>(r), r > 0 ? static_cast<int>(r) : 0, b); break; }
-        case 12: { std::string s = Text(z); Out("%d:pwrite %u,%d=%d", k, z, static_cast<int>(o), static_cast<int>(pwrite_nid_postfix(fd[k], s.data(), z, o))); break; }
+        case 12: { std::string s = Text(z); Out("%d:pwrite %u,%d=%d", k, z, static_cast<int>(o), static_cast<int>(pwrite_nid_disambig1_nid_postfix(fd[k], s.data(), z, o))); break; }
         case 13: Out("%d:ftruncate %d=%d", k, static_cast<int>(o), ftruncate_nid_postfix(fd[k], o)); break;
-        case 14: { std::memset(st, 0, 512); int r = fstat_nid_postfix(fd[k], st); Out("%d:fstat=%d %s", k, r, Stat(r, st).c_str()); break; }
+        case 14: { std::memset(st, 0, 512); int r = (int)fstat_nid_disambig1_nid_postfix(fd[k], st); Out("%d:fstat=%d %s", k, r, Stat(r, st).c_str()); break; }
         case 15: { Iov v[3] = {{b, z / 3}, {b + 200, 0}, {b + 300, z}}; if (N(2)) { std::string s = Text(500); std::memcpy(b, s.data(), 500); Out("%d:writev=%d", k, static_cast<int>(writev_nid_postfix(fd[k], v, 3))); } else { std::memset(b, 0, 600); auto r = readv_nid_postfix(fd[k], v, 3); Out("%d:readv=%d#%s", k, static_cast<int>(r), Hex(b + 300, 6).c_str()); } break; }
         case 16: { int j = N(4); if (j == k || fd[k] < 0) { Out("skip"); break; } if (fd[j] >= 0) { int r = dup2_nid_postfix(fd[k], fd[j]); Out("dup2 %d->%d=%d", k, j, r == fd[j]); } else { fd[j] = dup_nid_postfix(fd[k]); Out("dup %d->%d=%d", k, j, fd[j] >= 0); } if (fd[j] >= 0) Out(" fl%x", fcntl_nid_postfix(fd[j], 3, 0)); break; }
         case 17: Out("unlink %s=%d", p, unlink_nid_postfix(p)); break;
