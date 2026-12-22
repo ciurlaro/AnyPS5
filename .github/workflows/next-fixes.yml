@@ -1,0 +1,97 @@
+name: Replay order
+on:
+  push:
+    branches: [ci/replay-order]
+permissions:
+  contents: read
+jobs:
+  test:
+    if: github.repository == 'ciurlaro/AnyPS5'
+    name: ${{ matrix.os }}${{ matrix.asan && ' asan' || '' }}
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 90
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: ubuntu-24.04
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+          fetch-depth: 6
+      - run: git submodule update --init --recursive --depth 1 --jobs 8
+      - if: runner.os == 'Linux'
+        run: |
+          options=(-o Dir::Etc::sourcelist=/etc/apt/sources.list.d/ubuntu.sources -o Dir::Etc::sourceparts=- -o Acquire::Retries=3 -o Acquire::http::Timeout=20)
+          sudo apt-get "${options[@]}" update -qq
+          sudo apt-get "${options[@]}" install -y ninja-build g++-14 libx11-dev libxext-dev libxrandr-dev libasound2-dev mesa-vulkan-drivers
+          echo CC=gcc-14 >> "$GITHUB_ENV"
+          echo CXX=g++-14 >> "$GITHUB_ENV"
+      - if: runner.os == 'Windows'
+        run: |
+          curl -fsSL -o "$RUNNER_TEMP/winlibs.zip" "https://github.com/brechtsanders/winlibs_mingw/releases/download/15.2.0posix-14.0.0-ucrt-r7/winlibs-x86_64-posix-seh-gcc-15.2.0-mingw-w64ucrt-14.0.0-r7.zip"
+          echo "cb2fbad6162540cdf5e1facdce08d4dac359e8cf64f7f696a99274291763b815  $RUNNER_TEMP/winlibs.zip" | sha256sum -c -
+          7z x "$RUNNER_TEMP/winlibs.zip" -oC:/winlibs > /dev/null
+          printf '%s\n' 'C:\winlibs\mingw64\bin' >> "$GITHUB_PATH"
+          echo CC=gcc >> "$GITHUB_ENV"
+          echo CXX=g++ >> "$GITHUB_ENV"
+          for prefix in ucrt64 mingw64; do
+            bundle="C:/Program Files/Git/$prefix/etc/ssl/certs/ca-bundle.crt"
+            if [ -f "$bundle" ]; then echo "SSL_CERT_FILE=$bundle" >> "$GITHUB_ENV"; break; fi
+          done
+      - name: Configure
+        run: |
+          extra=()
+          if [ "${{ matrix.asan }}" = true ]; then extra=(-DANYPS5_ENABLE_ASAN=ON "-DCMAKE_C_FLAGS=-g1 -fsanitize=undefined -fno-sanitize=vptr" "-DCMAKE_CXX_FLAGS=-g1 -fsanitize=undefined -fno-sanitize=vptr"); fi
+          cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release -DBUILD_TESTING=ON -DCMAKE_C_COMPILER="$CC" -DCMAKE_CXX_COMPILER="$CXX" "${extra[@]}"
+      - name: Build
+        run: |
+          T=core/libs/prx/libSceAgcDriver/tests/FrameReplay.cpp
+          sed -i 's|^    const FrameCaptureReader reader(capture);$|    const FrameCaptureReader reader(capture); for (const auto\& call : reader.Calls()) if (call.kind == FrameCallKind::Memory) std::fprintf(stderr, "SHAPE %llu\\n", static_cast<unsigned long long>(call.accepted - call.completed));|' "$T"
+          test "$(grep -c 'SHAPE' "$T")" -ge 1
+          cmake --build build --parallel 4 --target agc_driver_frame_replay_tests agc_frame_replay > build.log 2>&1 || { tail -40 build.log; exit 1; }
+          exe=$(find build -type f -name agc_driver_frame_replay_tests); cp "$exe" new-test; echo "$exe" > exe.path
+          git show HEAD~2:"$T" > "$T"
+          cmake --build build --parallel 4 --target agc_driver_frame_replay_tests > build.log 2>&1 || { tail -40 build.log; exit 1; }
+          cp "$exe" old-test
+          cat > run.sh <<'S'
+          exe=$(cat exe.path); cp "$1-test" "$exe"; shift; label=$1; shift
+          for n in $(seq 15); do "$@" ctest --test-dir build -R '^agc_driver_frame_replay_rewind_fill$' --no-tests=error -V; done > run.log 2>&1 || true
+          echo "== $label: $(grep -c ' Passed ' run.log) passed, $(grep -cE '\*\*\*(Failed|Skipped|Timeout|Exception)' run.log) not; $(grep -oE 'SHAPE [0-9]+' run.log | sort | uniq -c | tr '\n' ' ')"
+          grep -E 'FAILED:|skipped' run.log | sort | uniq -c
+          S
+      - name: Old and new test
+        env: { ANYPS5_REQUIRE_VULKAN: 1, GALLIUM_OVERRIDE_CPU_CAPS: avx }
+        run: |
+          nproc; uname -r
+          bash run.sh old "old test, all cores" env
+          bash run.sh old "old test, one core" taskset -c 0
+          bash run.sh new "new test, all cores" env
+          bash run.sh new "new test, one core" taskset -c 0
+      - name: The other replay tests
+        env: { ANYPS5_REQUIRE_VULKAN: 1, GALLIUM_OVERRIDE_CPU_CAPS: avx }
+        run: |
+          cp new-test "$(cat exe.path)"
+          ctest --test-dir build -R '^agc_driver_frame_replay' --no-tests=error --output-on-failure | grep -E 'Test +#|tests passed|FAILED'
+          taskset -c 0 ctest --test-dir build -R '^agc_driver_frame_replay' --no-tests=error --output-on-failure | grep -E 'Test +#|tests passed|FAILED'
+      - name: A replay that never releases the REWIND fails in both orders
+        if: "!cancelled()"
+        env: { ANYPS5_REQUIRE_VULKAN: 1, GALLIUM_OVERRIDE_CPU_CAPS: avx }
+        run: |
+          python3 - <<'P'
+          p="core/libs/prx/libSceAgcDriver/tools/FrameReplay.cpp"; s=open(p).read()
+          def r(o,n):
+              global s; assert s.count(o)==1,(s.count(o),o); s=s.replace(o,n)
+          r("        for (const auto& [control, value] : controls) std::atomic_ref<std::uint32_t>(*control).store(value, std::memory_order_release);\n","        for (const auto& [control, value] : controls) std::atomic_ref<std::uint32_t>(*control).store(value & ~AgcDriver::Pm4::RewindValid, std::memory_order_release);\n")
+          r("        for (const auto& [control, value] : releases) std::atomic_ref<std::uint32_t>(*control).store(value, std::memory_order_release);\n","")
+          r("    bool releaseRewind(const FrameCall& call, const AgcDriver::AwaitedWait& wait) {\n","    bool releaseRewind(const FrameCall& call, const AgcDriver::AwaitedWait& wait) {\n        if (call.kind != static_cast<FrameCallKind>(255)) return false;\n")
+          open(p,"w").write(s)
+          P
+          cmake --build build --parallel 4 --target agc_frame_replay > build.log 2>&1 || { tail -40 build.log; exit 1; }
+          sed -i 's/seq 15/seq 2/' run.sh
+          bash run.sh new "broken replay, all cores" env
+          bash run.sh new "broken replay, one core" taskset -c 0
