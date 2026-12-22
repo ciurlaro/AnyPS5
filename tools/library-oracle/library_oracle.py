@@ -69,7 +69,7 @@ def store(family, path, data):
 
 
 def fetch(family, cache, opener=urllib.request.urlopen):
-    path = cache / f"{family}.golden.tsv"
+    path = cache / f"{family}-{FAMILIES[family][:12]}.golden.tsv"
     if cached(family, path):
         return path
     with opener(SOURCE.format(family), timeout=20) as response:

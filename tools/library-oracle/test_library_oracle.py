@@ -210,6 +210,14 @@ class FetchTests(unittest.TestCase):
         with self.assertRaises(PermissionError):
             self.store(None, refuse)
 
+    def test_a_new_pin_leaves_the_file_of_the_old_one_in_place(self):
+        with tempfile.TemporaryDirectory() as directory:
+            paths = []
+            for data in (b"older measurements", b"newer measurements"):
+                with mock.patch.dict(library_oracle.FAMILIES, rtc=hashlib.sha256(data).hexdigest()):
+                    paths.append(library_oracle.fetch("rtc", Path(directory), lambda url, timeout: io.BytesIO(data)))
+            self.assertEqual([path.read_bytes() for path in paths], [b"older measurements", b"newer measurements"])
+
     def test_a_busy_cache_file_is_read_again(self):
         data = b"# console-oracle golden v1\n"
         with mock.patch.dict(library_oracle.FAMILIES, rtc=hashlib.sha256(data).hexdigest()), mock.patch.object(library_oracle.time, "sleep"), \

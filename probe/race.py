@@ -25,7 +25,7 @@ if __name__ == "__main__":
             if stale:
                 for index in range(rounds):
                     (Path(directory) / str(index)).mkdir()
-                    (Path(directory) / str(index) / "libc.golden.tsv").write_bytes(b"old")
+                    (Path(directory) / str(index) / "libc-000000000000.golden.tsv").write_bytes(b"old")
             results = multiprocessing.Queue()
             jobs = [multiprocessing.Process(target=worker, args=(directory, start, stale, results)) for _ in range(8)]
             [j.start() for j in jobs]
