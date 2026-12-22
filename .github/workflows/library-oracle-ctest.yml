@@ -54,14 +54,15 @@ jobs:
           ctest --test-dir build -R '^library_oracle' --no-tests=error -j4 --repeat until-fail:10 --output-on-failure
       - name: The default build and the test selection include the replay
         run: |
-          ninja -C build -t targets all > /dev/null
-          rm -f build/tools/library-oracle/library_oracle_replay*
-          ninja -C build -n all | tee dry.log | grep library_oracle_replay
+          ninja -C build -t inputs all > all.txt
+          grep -E '^tools.library-oracle.library_oracle_replay(\.exe)?$' all.txt
+          grep -c libSceRtc all.txt
           py=python3; command -v python3 > /dev/null || py=python
           "$py" tools/select_tests.py dump build graph.json
           for f in core/libs/prx/libc/src/Strings.cpp core/libs/prx/libSceRtc/Export.cpp; do
             echo "$f" > changed.txt
             "$py" tools/select_tests.py explain graph.json changed.txt > explain.log
+            head -40 explain.log
             for t in library_oracle_measurements library_oracle_libc library_oracle_rtc; do grep -m1 "$t" explain.log; done
           done
           cmake --build build --parallel 4 --target library_oracle_replay
