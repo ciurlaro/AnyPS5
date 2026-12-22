@@ -6,6 +6,7 @@ import re
 import subprocess
 import sys
 import tempfile
+import time
 import urllib.error
 import urllib.request
 from pathlib import Path
@@ -38,24 +39,42 @@ def cache_directory(environment):
     return root / "anyps5-library-oracle"
 
 
+def cached(family, path):
+    for _ in range(100):
+        try:
+            return hashlib.sha256(path.read_bytes()).hexdigest() == FAMILIES[family]
+        except FileNotFoundError:
+            return False
+        except PermissionError:
+            time.sleep(0.02)
+    return False
+
+
+def store(family, path, data):
+    path.parent.mkdir(parents=True, exist_ok=True)
+    with tempfile.NamedTemporaryFile(dir=path.parent, prefix=f"{family}.", suffix=".part", delete=False) as output:
+        partial = Path(output.name)
+        output.write(data)
+    try:
+        if not cached(family, path):
+            path.unlink(missing_ok=True)
+            partial.rename(path)
+    except OSError:
+        if not cached(family, path):
+            raise
+    finally:
+        partial.unlink(missing_ok=True)
+
+
 def fetch(family, cache, opener=urllib.request.urlopen):
     path = cache / f"{family}.golden.tsv"
-    if path.is_file() and hashlib.sha256(path.read_bytes()).hexdigest() == FAMILIES[family]:
+    if cached(family, path):
         return path
     with opener(SOURCE.format(family), timeout=20) as response:
         data = response.read()
     if hashlib.sha256(data).hexdigest() != FAMILIES[family]:
         raise SystemExit(f"{family}: the downloaded measurements do not match the pinned digest")
-    cache.mkdir(parents=True, exist_ok=True)
-    with tempfile.NamedTemporaryFile(dir=cache, prefix=f"{family}.", suffix=".part", delete=False) as output:
-        partial = Path(output.name)
-        output.write(data)
-    try:
-        partial.replace(path)
-    except OSError:
-        partial.unlink()
-        if not path.is_file() or hashlib.sha256(path.read_bytes()).hexdigest() != FAMILIES[family]:
-            raise
+    store(family, path, data)
     return path
 
 

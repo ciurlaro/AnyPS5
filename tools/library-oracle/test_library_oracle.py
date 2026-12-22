@@ -169,42 +169,51 @@ class FetchTests(unittest.TestCase):
             library_oracle.FAMILIES.update(original)
 
 
-    def test_a_reader_never_sees_a_partial_file(self):
-        data = b"# console-oracle golden v1\ncase\n"
-        with tempfile.TemporaryDirectory() as directory, mock.patch.dict(library_oracle.FAMILIES, rtc=hashlib.sha256(data).hexdigest()):
-            cache = Path(directory)
-            target = cache / "rtc.golden.tsv"
-            replace = Path.replace
-
-            def checked(partial, path):
-                self.assertFalse(target.exists())
-                self.assertEqual(partial.read_bytes(), data)
-                return replace(partial, path)
-
-            with mock.patch.object(Path, "replace", checked):
-                library_oracle.fetch("rtc", cache, lambda url, timeout: io.BytesIO(data))
-            self.assertEqual([path.name for path in cache.iterdir()], ["rtc.golden.tsv"])
+    def store(self, stored, rename):
+        data = b"# console-oracle golden v1\n"
+        with tempfile.TemporaryDirectory() as directory, mock.patch.object(library_oracle.time, "sleep"), \
+                mock.patch.dict(library_oracle.FAMILIES, rtc=hashlib.sha256(data).hexdigest()):
+            target = Path(directory) / "rtc.golden.tsv"
+            if stored is not None:
+                target.write_bytes(stored)
+            with mock.patch.object(Path, "rename", lambda partial, path: rename(partial, path, data)):
+                library_oracle.store("rtc", target, data)
+            self.assertEqual([path.name for path in Path(directory).iterdir()], ["rtc.golden.tsv"])
             self.assertEqual(target.read_bytes(), data)
 
-    def test_a_replace_refused_by_a_reader_keeps_the_complete_file(self):
+    def test_the_cache_only_ever_holds_a_complete_file(self):
+        rename = Path.rename
+
+        def publish(partial, path, data):
+            self.assertFalse(path.exists())
+            self.assertEqual(partial.read_bytes(), data)
+            rename(partial, path)
+
+        for stored in (None, b"", b"older measurements"):
+            with self.subTest(stored=stored):
+                self.store(stored, publish)
+
+    def test_a_complete_file_from_another_run_is_kept(self):
+        self.store(b"# console-oracle golden v1\n", lambda *_: self.fail("replaced a complete file"))
+
+        def lose(partial, path, data):
+            path.write_bytes(data)
+            raise FileExistsError(str(path))
+
+        self.store(None, lose)
+
+    def test_a_refused_rename_without_a_complete_file_fails(self):
+        def refuse(partial, path, data):
+            raise PermissionError("denied")
+
+        with self.assertRaises(PermissionError):
+            self.store(None, refuse)
+
+    def test_a_busy_cache_file_is_read_again(self):
         data = b"# console-oracle golden v1\n"
-        with tempfile.TemporaryDirectory() as directory, mock.patch.dict(library_oracle.FAMILIES, rtc=hashlib.sha256(data).hexdigest()):
-            cache = Path(directory)
-            target = cache / "rtc.golden.tsv"
-            for stored in (data, b"other"):
-                target.unlink(missing_ok=True)
-
-                def refuse(partial, path):
-                    target.write_bytes(stored)
-                    raise PermissionError("in use")
-
-                with self.subTest(stored=stored), mock.patch.object(Path, "replace", refuse):
-                    if stored == data:
-                        self.assertEqual(library_oracle.fetch("rtc", cache, lambda url, timeout: io.BytesIO(data)), target)
-                    else:
-                        with self.assertRaises(PermissionError):
-                            library_oracle.fetch("rtc", cache, lambda url, timeout: io.BytesIO(data))
-                    self.assertEqual([path.name for path in cache.iterdir()], ["rtc.golden.tsv"])
+        with mock.patch.dict(library_oracle.FAMILIES, rtc=hashlib.sha256(data).hexdigest()), mock.patch.object(library_oracle.time, "sleep"), \
+                mock.patch.object(Path, "read_bytes", side_effect=[PermissionError("in use"), data]):
+            self.assertTrue(library_oracle.cached("rtc", Path("rtc.golden.tsv")))
 
 
 class ModuleTests(unittest.TestCase):
