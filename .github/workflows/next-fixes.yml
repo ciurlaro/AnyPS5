@@ -1,7 +1,7 @@
-name: Oracle rebased
+name: Oracle differences
 on:
   push:
-    branches: [ci/oracle-all-rebased]
+    branches: [ci/oracle-differences]
 permissions:
   contents: read
 jobs:
@@ -15,6 +15,7 @@ jobs:
       matrix:
         include:
           - {os: ubuntu-24.04, type: Release}
+          - {os: windows-latest, type: Release}
           - {os: ubuntu-24.04, type: Debug}
           - {os: ubuntu-24.04, type: Release, asan: true}
     defaults:
@@ -64,26 +65,10 @@ jobs:
           ctest --test-dir build -R '^library_oracle_' --no-tests=error --output-on-failure
           exit $LASTEXITCODE
           S
-      - name: Every family passes
-        run: |
-          ctest --test-dir build -R '^library_oracle_' --no-tests=error -V | grep -E 'compared|known findings|NEW|NOW|Test +#|tests passed'
-          ctest --test-dir build -R '^library_oracle_' --no-tests=error -j5 --repeat until-fail:10 --output-on-failure
-      - name: Other settings of the user
-        if: "!cancelled()"
+      - name: Differences
         run: |
           python=$(command -v python3 || command -v python)
-          for v in "LC_ALL=C TZ=Asia/Tokyo" "LC_ALL=de_DE.UTF-8 LANG=xx_YY" "ANYPS5_LANGUAGE=0 ANYPS5_DATE_FORMAT=2 ANYPS5_TIME_FORMAT=0" "HOME=$PWD/nohome USERPROFILE=$PWD/nohome"; do
-            echo "== $v"; export LIBRARY_ORACLE_CACHE="$PWD/warm"; [ -d warm ] || ctest --test-dir build -R '^library_oracle_' > /dev/null
-            env $v ctest --test-dir build -R '^library_oracle_' --no-tests=error --output-on-failure | grep -E 'NEW|tests passed|Failed|threw'
-          done
-      - name: One core
-        if: "!cancelled()"
-        run: |
-          for n in 1 2 3; do if [ "$RUNNER_OS" = Windows ]; then powershell -NoProfile -File one.ps1; else taskset -c 0 ctest --test-dir build -R '^library_oracle_' --no-tests=error --output-on-failure; fi; done
-      - name: Without the network
-        if: "!cancelled()"
-        run: |
-          python=$(command -v python3 || command -v python)
-          LIBRARY_ORACLE_CACHE="$PWD/empty" HTTPS_PROXY=http://127.0.0.1:9 https_proxy=http://127.0.0.1:9 ctest --test-dir build -R '^library_oracle_' --no-tests=error --output-junit "$PWD/offline.xml" | tee offline.log
-          test "$(grep -c Skipped offline.log)" -ge 9
-          "$python" tools/check_skips.py offline.xml --job "$([ "$RUNNER_OS" = Windows ] && echo windows || echo linux)"
+          export TZ=UTC PYTHONIOENCODING=utf-8
+          for n in 1 2 3 4 5; do "$python" .github/dump.py > dump$n.txt; done
+          for n in 2 3 4 5; do diff dump1.txt dump$n.txt | sed "s/^/UNSTABLE /" || true; done
+          sed 's/^/DUMP /' dump1.txt
