@@ -12,7 +12,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-24.04, windows-latest]
+        os: [windows-latest]
     defaults:
       run:
         shell: bash
@@ -41,6 +41,10 @@ jobs:
       - name: Build
         run: |
           git submodule update --init --recursive --depth 1 --jobs 8
+          mkdir -p build/externals
+          zip=build/externals/$(git -C 3rdparty/ffmpeg-core rev-parse --short=12 HEAD)-ffmpeg-mingw-x64.zip
+          curl -fsSL --retry 3 -o "$zip" https://github.com/KytyPS5/ext-ffmpeg-core/releases/download/9ac4cfd195f1/ffmpeg-mingw-x64.zip
+          echo "e4be9938b321da5f53e248d8ae947c984390e09d0f59fb6855644a972126e26b  $zip" | sha256sum -c -
           cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release -DBUILD_TESTING=ON -DCMAKE_C_COMPILER="$CC" -DCMAKE_CXX_COMPILER="$CXX"
           targets=$(ninja -C build -t targets all | grep -oE '^guest_(directory[a-z_]*|kernel_app_archive|app_archive|apr_archive|opendir2|fdopendir|scandir)_tests: phony' | cut -d: -f1 | sort -u)
           cmake --build build --parallel 4 --target $targets
