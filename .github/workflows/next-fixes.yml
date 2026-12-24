@@ -1,0 +1,90 @@
+name: Oracle rebased
+on:
+  push:
+    branches: [ci/oracle-all-rebased]
+permissions:
+  contents: read
+jobs:
+  test:
+    if: github.repository == 'ciurlaro/AnyPS5'
+    name: ${{ matrix.os }} ${{ matrix.type }}${{ matrix.asan && ' asan' || '' }}
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 150
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - {os: ubuntu-24.04, type: Release}
+          - {os: windows-latest, type: Release}
+          - {os: ubuntu-24.04, type: Debug}
+          - {os: ubuntu-24.04, type: Release, asan: true}
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+          fetch-depth: 6
+      - run: git submodule update --init --recursive --depth 1 --jobs 8
+      - if: runner.os == 'Linux'
+        run: |
+          options=(-o Dir::Etc::sourcelist=/etc/apt/sources.list.d/ubuntu.sources -o Dir::Etc::sourceparts=- -o Acquire::Retries=3 -o Acquire::http::Timeout=20)
+          sudo apt-get "${options[@]}" update -qq
+          sudo apt-get "${options[@]}" install -y ninja-build g++-14 libx11-dev libxext-dev libxrandr-dev libasound2-dev
+          echo CC=gcc-14 >> "$GITHUB_ENV"
+          echo CXX=g++-14 >> "$GITHUB_ENV"
+      - if: runner.os == 'Windows'
+        run: |
+          curl -fsSL -o "$RUNNER_TEMP/winlibs.zip" "https://github.com/brechtsanders/winlibs_mingw/releases/download/15.2.0posix-14.0.0-ucrt-r7/winlibs-x86_64-posix-seh-gcc-15.2.0-mingw-w64ucrt-14.0.0-r7.zip"
+          echo "cb2fbad6162540cdf5e1facdce08d4dac359e8cf64f7f696a99274291763b815  $RUNNER_TEMP/winlibs.zip" | sha256sum -c -
+          7z x "$RUNNER_TEMP/winlibs.zip" -oC:/winlibs > /dev/null
+          printf '%s\n' 'C:\winlibs\mingw64\bin' >> "$GITHUB_PATH"
+          echo CC=gcc >> "$GITHUB_ENV"
+          echo CXX=g++ >> "$GITHUB_ENV"
+          for prefix in ucrt64 mingw64; do
+            bundle="C:/Program Files/Git/$prefix/etc/ssl/certs/ca-bundle.crt"
+            if [ -f "$bundle" ]; then echo "SSL_CERT_FILE=$bundle" >> "$GITHUB_ENV"; break; fi
+          done
+      - name: Configure
+        run: |
+          if [ "$RUNNER_OS" = Windows ]; then
+            mkdir -p build/externals
+            zip=build/externals/$(git -C 3rdparty/ffmpeg-core rev-parse --short=12 HEAD)-ffmpeg-mingw-x64.zip
+            curl -fsSL --retry 3 -o "$zip" https://github.com/KytyPS5/ext-ffmpeg-core/releases/download/9ac4cfd195f1/ffmpeg-mingw-x64.zip
+            echo "e4be9938b321da5f53e248d8ae947c984390e09d0f59fb6855644a972126e26b  $zip" | sha256sum -c -
+          fi
+          extra=()
+          if [ "${{ matrix.asan }}" = true ]; then extra=(-DANYPS5_ENABLE_ASAN=ON "-DCMAKE_C_FLAGS=-g1 -fsanitize=undefined -fno-sanitize=vptr" "-DCMAKE_CXX_FLAGS=-g1 -fsanitize=undefined -fno-sanitize=vptr"); fi
+          cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=${{ matrix.type }} -DBUILD_TESTING=ON -DCMAKE_C_COMPILER="$CC" -DCMAKE_CXX_COMPILER="$CXX" "${extra[@]}"
+      - name: Build
+        run: |
+          cmake --build build --parallel 4 --target library_oracle_replay > build.log 2>&1 || { tail -40 build.log; exit 1; }
+          cat > one.ps1 <<'S'
+          (Get-Process -Id $PID).ProcessorAffinity = [IntPtr]1
+          ctest --test-dir build -R '^library_oracle_' --no-tests=error --output-on-failure
+          exit $LASTEXITCODE
+          S
+      - name: Every family passes
+        run: |
+          ctest --test-dir build -R '^library_oracle_' --no-tests=error -V | grep -E 'compared|known findings|NEW|NOW|Test +#|tests passed'
+          ctest --test-dir build -R '^library_oracle_' --no-tests=error -j5 --repeat until-fail:10 --output-on-failure
+      - name: Other settings of the user
+        if: "!cancelled()"
+        run: |
+          python=$(command -v python3 || command -v python)
+          for v in "LC_ALL=C TZ=Asia/Tokyo" "LC_ALL=de_DE.UTF-8 LANG=xx_YY" "ANYPS5_LANGUAGE=0 ANYPS5_DATE_FORMAT=2 ANYPS5_TIME_FORMAT=0" "HOME=$PWD/nohome USERPROFILE=$PWD/nohome"; do
+            echo "== $v"; export LIBRARY_ORACLE_CACHE="$PWD/warm"; [ -d warm ] || ctest --test-dir build -R '^library_oracle_' > /dev/null
+            env $v ctest --test-dir build -R '^library_oracle_' --no-tests=error --output-on-failure | grep -E 'NEW|tests passed|Failed|threw'
+          done
+      - name: One core
+        if: "!cancelled()"
+        run: |
+          for n in 1 2 3; do if [ "$RUNNER_OS" = Windows ]; then powershell -NoProfile -File one.ps1; else taskset -c 0 ctest --test-dir build -R '^library_oracle_' --no-tests=error --output-on-failure; fi; done
+      - name: Without the network
+        if: "!cancelled()"
+        run: |
+          python=$(command -v python3 || command -v python)
+          LIBRARY_ORACLE_CACHE="$PWD/empty" HTTPS_PROXY=http://127.0.0.1:9 https_proxy=http://127.0.0.1:9 ctest --test-dir build -R '^library_oracle_' --no-tests=error --output-junit "$PWD/offline.xml" | tee offline.log
+          test "$(grep -c Skipped offline.log)" -ge 9
+          "$python" tools/check_skips.py offline.xml --job "$([ "$RUNNER_OS" = Windows ] && echo windows || echo linux)"
