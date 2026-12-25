@@ -1,0 +1,65 @@
+name: Emutls on pull requests
+on:
+  push:
+    branches: [ci/emutls-pull-requests-probe]
+permissions:
+  contents: read
+jobs:
+  windows:
+    if: github.repository == 'ciurlaro/AnyPS5'
+    runs-on: windows-latest
+    timeout-minutes: 240
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - run: git submodule update --init --recursive --depth 1 --jobs 8
+      - run: |
+          curl -fsSL -o "$RUNNER_TEMP/winlibs.zip" "https://github.com/brechtsanders/winlibs_mingw/releases/download/15.2.0posix-14.0.0-ucrt-r7/winlibs-x86_64-posix-seh-gcc-15.2.0-mingw-w64ucrt-14.0.0-r7.zip"
+          echo "cb2fbad6162540cdf5e1facdce08d4dac359e8cf64f7f696a99274291763b815  $RUNNER_TEMP/winlibs.zip" | sha256sum -c -
+          7z x "$RUNNER_TEMP/winlibs.zip" -oC:/winlibs > /dev/null
+          printf '%s\n' 'C:\winlibs\mingw64\bin' >> "$GITHUB_PATH"
+          for prefix in ucrt64 mingw64; do
+            bundle="C:/Program Files/Git/$prefix/etc/ssl/certs/ca-bundle.crt"
+            if [ -f "$bundle" ]; then echo "SSL_CERT_FILE=$bundle" >> "$GITHUB_ENV"; break; fi
+          done
+      - name: Configure
+        run: |
+          mkdir -p build/externals build/.cmake/api/v1/query && touch build/.cmake/api/v1/query/codemodel-v2
+          zip=build/externals/$(git -C 3rdparty/ffmpeg-core rev-parse --short=12 HEAD)-ffmpeg-mingw-x64.zip
+          curl -fsSL --retry 3 -o "$zip" https://github.com/KytyPS5/ext-ffmpeg-core/releases/download/9ac4cfd195f1/ffmpeg-mingw-x64.zip
+          echo "e4be9938b321da5f53e248d8ae947c984390e09d0f59fb6855644a972126e26b  $zip" | sha256sum -c -
+          cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release -DBUILD_TESTING=ON -DCMAKE_C_COMPILER=gcc -DCMAKE_CXX_COMPILER=g++
+      - name: No library changed
+        run: |
+          printf 'docs/dev/BUILD.md\0' > changed.txt
+          python tools/build_changed_guest_tests.py build changed.txt --output-log ctest.log
+      - name: Must be skipped
+        if: ${{ hashFiles('build/core/libs/libs/unpatched/*.prx') != '' }}
+        run: exit 1
+      - name: Build and test like a pull request that changes libSceAppContent
+        shell: cmd
+        run: |
+          python -c "open('changed.txt','wb').write(b'core/libs/prx/libSceAppContent/Export.cpp\0')"
+          python tools/build_changed_guest_tests.py build changed.txt --output-log ctest.log
+      - name: Check main
+        id: main
+        if: ${{ hashFiles('build/core/libs/libs/unpatched/*.prx') != '' }}
+        continue-on-error: true
+        shell: cmd
+        run: python tools/check_emutls_imports.py build/core/libs/libs/unpatched
+      - name: Main must fail
+        run: test "${{ steps.main.outcome }}" = failure
+      - name: Build and test with the fix of 32610
+        shell: cmd
+        run: |
+          git fetch --depth 1 origin fix/appcontent-emutls || exit /b 1
+          git checkout FETCH_HEAD -- core/libs/prx/libSceAppContent/Export.cpp || exit /b 1
+          python tools/build_changed_guest_tests.py build changed.txt --output-log ctest.log
+      - name: Check the fix
+        if: ${{ hashFiles('build/core/libs/libs/unpatched/*.prx') != '' }}
+        shell: cmd
+        run: python tools/check_emutls_imports.py build/core/libs/libs/unpatched
