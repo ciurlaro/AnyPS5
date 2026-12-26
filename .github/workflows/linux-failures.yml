@@ -1,0 +1,82 @@
+name: Linux failures
+on:
+  push:
+    branches: [ci/linux-failures]
+permissions:
+  contents: read
+jobs:
+  linux:
+    if: github.repository == 'ciurlaro/AnyPS5'
+    runs-on: ubuntu-24.04
+    container: ubuntu:26.04
+    timeout-minutes: 150
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - run: |
+          apt-get update -qq
+          DEBIAN_FRONTEND=noninteractive apt-get install -y -qq git ca-certificates curl python3 cmake ninja-build gcc g++ pkg-config libx11-dev libxext-dev libxrandr-dev libasound2-dev libudev-dev libpulse-dev mesa-vulkan-drivers libvulkan1 > /dev/null
+          dpkg-query -W mesa-vulkan-drivers g++ cmake
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+          fetch-depth: 4
+      - run: |
+          git config --global --add safe.directory '*'
+          git submodule update --init --recursive --depth 1 --jobs 8
+      - run: cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release -DBUILD_TESTING=ON -DCMAKE_C_COMPILER=gcc -DCMAKE_CXX_COMPILER=g++
+      - name: Build after and before
+        run: |
+          targets=(agc_driver_image_resinfo_dimension_tests nkwebkit_historyitem_tests)
+          cmake --build build --parallel 4 --target "${targets[@]}" > build.log 2>&1 || { tail -40 build.log; exit 1; }
+          for t in "${targets[@]}"; do cp "build/tests/$t" "build/tests/$t.after"; done
+          git checkout -q HEAD~3 -- core/libs/prx/libSceAgcDriver/tests/execution/ImageResinfoDimension.cpp core/libs/prx/libSceNKWebKit/tests/HistoryItem.cpp
+          cmake --build build --parallel 4 --target "${targets[@]}" > build.log 2>&1 || { tail -40 build.log; exit 1; }
+          for t in "${targets[@]}"; do cp "build/tests/$t" "build/tests/$t.before"; done
+          git checkout -q HEAD -- core
+      - name: Texture size test
+        run: |
+          cd build/tests
+          for v in before after; do echo "== $v"; ANYPS5_REQUIRE_VULKAN=1 ./agc_driver_image_resinfo_dimension_tests.$v; echo "exit $?"; done
+      - name: WebKit history test
+        run: |
+          cd build/tests
+          cat /proc/sys/kernel/randomize_va_space
+          for v in before after; do
+            seq 6000 | xargs -P 4 -I{} sh -c "./nkwebkit_historyitem_tests.$v > /dev/null 2>&1 || echo failed" > $v.txt
+            echo "$v: $(wc -l < $v.txt) of 6000 runs failed"
+          done
+          ./nkwebkit_historyitem_tests.after; echo "exit $?"
+          test ! -s after.txt
+  windows:
+    if: github.repository == 'ciurlaro/AnyPS5'
+    runs-on: windows-latest
+    timeout-minutes: 150
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+          fetch-depth: 1
+      - run: git submodule update --init --recursive --depth 1 --jobs 8
+      - run: |
+          curl -fsSL -o "$RUNNER_TEMP/winlibs.zip" "https://github.com/brechtsanders/winlibs_mingw/releases/download/15.2.0posix-14.0.0-ucrt-r7/winlibs-x86_64-posix-seh-gcc-15.2.0-mingw-w64ucrt-14.0.0-r7.zip"
+          echo "cb2fbad6162540cdf5e1facdce08d4dac359e8cf64f7f696a99274291763b815  $RUNNER_TEMP/winlibs.zip" | sha256sum -c -
+          7z x "$RUNNER_TEMP/winlibs.zip" -oC:/winlibs > /dev/null
+          printf '%s\n' 'C:\winlibs\mingw64\bin' >> "$GITHUB_PATH"
+          for prefix in ucrt64 mingw64; do
+            bundle="C:/Program Files/Git/$prefix/etc/ssl/certs/ca-bundle.crt"
+            if [ -f "$bundle" ]; then echo "SSL_CERT_FILE=$bundle" >> "$GITHUB_ENV"; break; fi
+          done
+      - run: |
+          mkdir -p build/externals
+          zip=build/externals/$(git -C 3rdparty/ffmpeg-core rev-parse --short=12 HEAD)-ffmpeg-mingw-x64.zip
+          curl -fsSL --retry 3 -o "$zip" https://github.com/KytyPS5/ext-ffmpeg-core/releases/download/9ac4cfd195f1/ffmpeg-mingw-x64.zip
+          echo "e4be9938b321da5f53e248d8ae947c984390e09d0f59fb6855644a972126e26b  $zip" | sha256sum -c -
+          cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release -DBUILD_TESTING=ON -DCMAKE_C_COMPILER=gcc -DCMAKE_CXX_COMPILER=g++
+      - run: |
+          cmake --build build --parallel 4 --target agc_driver_image_resinfo_dimension_tests nkwebkit_historyitem_tests > build.log 2>&1 || { tail -40 build.log; exit 1; }
+      - run: ctest --test-dir build -R '^nkwebkit_historyitem$' --no-tests=error --repeat until-fail:20 --output-on-failure
