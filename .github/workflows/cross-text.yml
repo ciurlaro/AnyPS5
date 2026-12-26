@@ -14,7 +14,7 @@ jobs:
       fail-fast: false
       matrix:
         os: [ubuntu-24.04, windows-latest]
-        code: [fixed, main]
+        code: [fixed]
     defaults:
       run:
         shell: bash
@@ -64,4 +64,4 @@ jobs:
           if [ "$RUNNER_OS" = Windows ]; then while read -r d; do PATH="$PWD/$d:$PATH"; done < <(find build -type f \( -name '*.dll' -o -name '*.prx' \) -exec dirname {} \; | sort -u | grep -v CMakeFiles); export PATH; fi
           ctest --test-dir build -R '^guest_complex_trig' --no-tests=error --output-on-failure 2>&1 | cut -c1-300 || true
           exact=$PWD/$(find build -type f \( -name cross_exact -o -name cross_exact.exe \)); "$exact" > exact.txt 2>&1 || true
-          grep -E '^(COMPLEX|SPECIAL|TOTAL)|bad [1-9]' exact.txt | cut -c1-500
+          grep -E '^(COMPLEX cpow|POW)|bad [1-9]' exact.txt | cut -c1-500
