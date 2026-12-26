@@ -1,0 +1,30 @@
+name: Trace loss tests
+on:
+  push:
+    branches: [ci/trace-loss]
+permissions:
+  contents: read
+jobs:
+  tools:
+    if: github.repository == 'ciurlaro/AnyPS5'
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04, windows-2025]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - run: |
+          status=0
+          for t in diagnostics performance_compare performance_capture performance_csv trace_digest trace_diff trace_timeline trace_intervals_csv frame_replay_report; do
+            code=0; python -B tools/tests/test_$t.py > out.txt 2>&1 || code=$?
+            echo "== $t exit $code | $(grep '^Ran' out.txt) | $(tail -1 out.txt)"
+            if [ $code != 0 ]; then status=1; tail -60 out.txt; fi
+          done
+          exit $status
