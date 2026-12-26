@@ -1,0 +1,38 @@
+name: Resinfo min LOD
+on:
+  push:
+    branches: [ci/resinfo-related]
+permissions:
+  contents: read
+jobs:
+  related:
+    if: github.repository == 'ciurlaro/AnyPS5'
+    runs-on: ubuntu-24.04
+    container: ubuntu:26.04
+    timeout-minutes: 150
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - run: |
+          apt-get update -qq
+          DEBIAN_FRONTEND=noninteractive apt-get install -y -qq git ca-certificates curl python3 cmake ninja-build gcc g++ pkg-config libx11-dev libxext-dev libxrandr-dev libasound2-dev libudev-dev libpulse-dev mesa-vulkan-drivers libvulkan1 > /dev/null
+          dpkg-query -W mesa-vulkan-drivers g++ cmake
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+          fetch-depth: 3
+      - run: |
+          git config --global --add safe.directory '*'
+          git submodule update --init --recursive --depth 1 --jobs 8
+      - run: cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release -DBUILD_TESTING=ON -DCMAKE_C_COMPILER=gcc -DCMAKE_CXX_COMPILER=g++
+      - name: The failed image tests, with the fix and without
+        run: |
+          names='^agc_driver_(image_srgb_sample_copy|image_srgb_sample_copy_forced|image_table_array_views|image_table_variants|image_table_reuse_entry_memo|image_table_reuse_records|image_table_reuse_records_narrow|image_table_vouch_queued_draws|depth_plane_partial_store_image_copy|depth_plane_partial_store_upload_image|many_direct_samplers_min_lod|pipeline_journal_bindless_switch|sampled_cache_budget_without_storage_image_multisample|split_table_call_run_bindless|storage_cache_retained_image_budget|storage_cache_completed_dirty_image|storage_cache_completed_dirty_image_cached|storage_cache_shared_image_reclaim)$'
+          mapfile -t targets < <(find build -name CTestTestfile.cmake -exec cat {} + | NAMES="$names" python3 -c 'import os,re,sys; wanted=re.compile(os.environ["NAMES"]); print("\n".join(sorted({os.path.basename(p) for n,l in re.findall(r"add_test\(\[?=*\[?(\w+)\]?=*\]?([^\n]*)", sys.stdin.read()) if wanted.search(n) for p in re.findall(r"[^\s\"]+_tests\b", l)})))')
+          printf '%s\n' "${targets[@]}"; test "${#targets[@]}" -gt 5
+          build() { cmake --build build --parallel 4 --target "${targets[@]}" > build.log 2>&1 || { tail -40 build.log; exit 1; }; }
+          check() { echo "== $1"; ctest --test-dir build -j4 -R "$names" --no-tests=error --output-on-failure 2>&1 | cut -c1-400 | tail -150 || true; }
+          build; check fixed
+          git checkout -q HEAD~2 -- core/shader/recompiler/Optimization/src/ResourceMaterializer.cpp
+          build; check main
