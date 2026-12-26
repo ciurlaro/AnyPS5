@@ -1,0 +1,74 @@
+name: Resinfo min LOD
+on:
+  push:
+    branches: [ci/resinfo-min-lod]
+permissions:
+  contents: read
+jobs:
+  compare:
+    if: github.repository == 'ciurlaro/AnyPS5'
+    runs-on: ubuntu-24.04
+    container: ubuntu:26.04
+    timeout-minutes: 150
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - run: |
+          apt-get update -qq
+          DEBIAN_FRONTEND=noninteractive apt-get install -y -qq git ca-certificates curl python3 cmake ninja-build gcc g++ pkg-config libx11-dev libxext-dev libxrandr-dev libasound2-dev libudev-dev libpulse-dev mesa-vulkan-drivers libvulkan1 > /dev/null
+          dpkg-query -W mesa-vulkan-drivers g++ cmake
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+          fetch-depth: 3
+      - run: |
+          git config --global --add safe.directory '*'
+          git submodule update --init --recursive --depth 1 --jobs 8
+      - run: cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release -DBUILD_TESTING=ON -DCMAKE_C_COMPILER=gcc -DCMAKE_CXX_COMPILER=g++
+      - name: With the fix, then without
+        run: |
+          check() {
+            for clamp in default off; do
+              if [ $clamp = off ]; then export APS5_NO_IMAGE_VIEW_MIN_LOD=1; else unset APS5_NO_IMAGE_VIEW_MIN_LOD; fi
+              for t in agc_driver_image_resinfo_dimension_tests agc_shader_memory_tests; do
+                code=0; (cd build/tests && ANYPS5_REQUIRE_VULKAN=1 ./$t > out.txt 2>&1) || code=$?
+                echo "== $1, clamp extension $clamp, $t: exit $code"; tail -2 build/tests/out.txt
+              done
+            done
+          }
+          targets=(agc_driver_image_resinfo_dimension_tests agc_shader_memory_tests)
+          build() { cmake --build build --parallel 4 --target "${targets[@]}" > build.log 2>&1 || { tail -40 build.log; exit 1; }; }
+          build; check fixed
+          git checkout -q HEAD~2 -- core/shader/recompiler/Optimization/src/ResourceMaterializer.cpp
+          build; check main
+  related:
+    if: github.repository == 'ciurlaro/AnyPS5'
+    runs-on: ubuntu-24.04
+    container: ubuntu:26.04
+    timeout-minutes: 150
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - run: |
+          apt-get update -qq
+          DEBIAN_FRONTEND=noninteractive apt-get install -y -qq git ca-certificates curl python3 cmake ninja-build gcc g++ pkg-config libx11-dev libxext-dev libxrandr-dev libasound2-dev libudev-dev libpulse-dev mesa-vulkan-drivers libvulkan1 > /dev/null
+          dpkg-query -W mesa-vulkan-drivers g++ cmake
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+          fetch-depth: 3
+      - run: |
+          git config --global --add safe.directory '*'
+          git submodule update --init --recursive --depth 1 --jobs 8
+      - run: cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release -DBUILD_TESTING=ON -DCMAKE_C_COMPILER=gcc -DCMAKE_CXX_COMPILER=g++
+      - name: Image tests that use the same path
+        run: |
+          mapfile -t targets < <(ninja -C build -t targets all | sed -n 's/^\(agc_driver_[a-z0-9_]*\(image\|gather\|bindless\|resinfo\|lod\)[a-z0-9_]*_tests\): phony$/\1/p' | sort -u)
+          echo "${#targets[@]} targets"; test "${#targets[@]}" -gt 5
+          cmake --build build --parallel 4 --target "${targets[@]}" agc_shader_memory_tests > build.log 2>&1 || { tail -40 build.log; exit 1; }
+          pattern='^agc_driver_.*(image|gather|bindless|resinfo|lod)|^agc_shader_memory$'
+          ctest --test-dir build -j4 -R "$pattern" --no-tests=error 2>&1 | grep -v '  Passed ' | tail -60 || true
+          echo "== clamp extension off"
+          APS5_NO_IMAGE_VIEW_MIN_LOD=1 ctest --test-dir build -j4 -R "$pattern" --no-tests=error 2>&1 | grep -v '  Passed ' | tail -60 || true
