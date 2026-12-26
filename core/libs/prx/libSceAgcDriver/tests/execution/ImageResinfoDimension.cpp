@@ -225,6 +225,8 @@ int main() {
             CheckMsaaArray(*device, 1u, 3u, log2Fragments);
             CheckMsaaArray(*device, 0u, 3u, log2Fragments);
         }
+        const auto context = device->graphicsContext();
+        const bool clampsMinLod = context.imageViewMinLod || context.shaderImageMinLod;
         for (const auto& view : {
                  View{"1D", Type1D, 0u, 3u, 0u, 0u},
                  View{"1D", Type1D, 1u, 2u, 0u, 0u},
@@ -247,7 +249,13 @@ int main() {
                  View{"one-fragment 2D MSAA array", Type2DMsaaArray, 0u, 0u, 0u, 2u},
                  View{"4-fragment 2D MSAA array", Type2DMsaaArray, 0u, 2u, 0u, 2u},
                  View{"4-fragment 2D MSAA array", Type2DMsaaArray, 0u, 2u, 1u, 2u},
-             }) CheckEveryDimension(*device, view);
+             }) {
+            if (view.minLod != 0u && !clampsMinLod) {
+                std::printf("%s resinfo skipped, the device has no minimum LOD clamp\n", view.name);
+                continue;
+            }
+            CheckEveryDimension(*device, view);
+        }
         auto nullArray = Descriptor(Type2DMsaaArray, 4u, 2u);
         nullArray[0] = 0u;
         nullArray[1] &= ~0xffu;
