@@ -63,7 +63,7 @@ jobs:
           text=$PWD/$(find build -type f \( -name cross_text -o -name cross_text.exe \)); exact=$PWD/$(find build -type f \( -name cross_exact -o -name cross_exact.exe \))
           if [ "$RUNNER_OS" = Windows ]; then while read -r d; do PATH="$PWD/$d:$PATH"; done < <(find build -type f \( -name '*.dll' -o -name '*.prx' \) -exec dirname {} \; | sort -u | grep -v CMakeFiles); export PATH; fi
           "$exact" > exact.txt 2>&1 & 
-          "$text" | tr -d '\r' > names.txt
+          "$text" | tr -d '\r' | grep -E '^[a-z][a-z0-9_]*$' > names.txt
           grep -v multibyte names.txt | TEXT="$text" xargs -P 3 -I{} bash -c 'c=0; "$TEXT" {} 60000 > r.{} 2>&1 || c=$?; [ $c -gt 1 ] && echo "CRASH {} exit $c" >> r.{}; true'
           wait; cat r.* | cut -c1-900; echo ======; cut -c1-700 exact.txt
-          "$text" multibyte 40000 > mb.txt || echo "CRASH multibyte"; tr -d '\r' < mb.txt | sha256sum; tail -1 mb.txt; tr -d '\r' < mb.txt | head -12000 | xz -9 | base64 -w 200 > mb.b64; echo BEGINDATA; cat mb.b64; echo ENDDATA
+          "$text" multibyte 40000 > mb.txt || echo "CRASH multibyte"; tr -d '\r' < mb.txt | grep '^X ' | sha256sum; tail -1 mb.txt; tr -d '\r' < mb.txt | sed -n '1,12000p' | xz -9 | base64 -w 200 > mb.b64; echo BEGINDATA; cat mb.b64; echo ENDDATA
