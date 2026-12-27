@@ -10,7 +10,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        commit: ['35e8d806cd7fb9f186d50196eb71e009b613109f', '1f0513ee8a8dd2bc4fbca0fa12809a6a54d1aa24', 'b478a940d7ac47771e508bcd722f0d8cb20e34b4', '9b16a2c03a85a2a4338c3c72c28ec0ce094a98d6', '9f953fcf0770051a228dbcb218a1c3e236c54ed6', '49419415bfe73b31ce6ed3bfbba6678ebe59c0ab', 'd8c6a0e934d591f942c7fdc4e8fb1edc3fd792e7', 'd66624960a7abd89c6edf071e43d61ae3ae6b0de', '818ec14d0fcce190fde2765df20d432dc6942b15', '1472ca4ab81c0f1832de5edab42386654f85eae8', '3005d3b960f6198ab508ad8b84ad1d5552a6767b', 'e0dbf930153d286fdb3b6b063ebb8b764f39af81']
+        commit: ['418a1af222b0aee51fa66c6c21d927337a878c46']
     runs-on: ubuntu-24.04
     container: ubuntu:24.04
     timeout-minutes: 90
@@ -31,5 +31,11 @@ jobs:
       - working-directory: src
         run: |
           cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release -DBUILD_TESTING=ON -DCMAKE_C_COMPILER=gcc-13 -DCMAKE_CXX_COMPILER=g++-13 > configure.log 2>&1 || { tail -30 configure.log; exit 1; }
-          cmake --build build --parallel 4 --target agc_driver_draw_allocations_tests > build.log 2>&1 || { tail -40 build.log; exit 1; }
-          for i in 1 2 3; do ctest --test-dir build -R '^agc_driver_draw_allocations' --no-tests=error -V 2>&1 | grep -E 'per draw: |allocations made on every draw|more than the|Passed|Failed|Skipped' | cut -c1-260; done
+          targets=(agc_driver_draw_allocations_tests agc_recorder_kept_bytes_tests agc_driver_storage_cache_budget_tests)
+          for t in "${targets[@]}"; do ninja -C build -t query $t > /dev/null 2>&1 && echo "have $t" || echo "missing $t"; done
+          have=(); for t in "${targets[@]}"; do ninja -C build -t query $t > /dev/null 2>&1 && have+=($t); done
+          build() { cmake --build build --parallel 4 --target "${have[@]}" > build.log 2>&1 || { tail -40 build.log; exit 1; }; }
+          check() { echo "== $1"; for i in 1 2 3; do ctest --test-dir build -R '^agc_driver_draw_allocations' -V 2>&1 | grep -E 'made on every draw|more than the|0xc.*4.000 per draw|\*\*\*|Passed' | cut -c1-230; done; ctest --test-dir build -R 'kept_bytes|storage_cache' 2>&1 | grep -E 'tests passed|\*\*\*' | cut -c1-200; }
+          build; check main
+          sed -i 's/if (open->keptOwners.emplace(owner, bytes)/if (open->keptOwners.try_emplace(owner, bytes)/' core/libs/prx/libSceAgcDriver/Graphics/src/Recorder.cpp
+          git diff --stat; build; check fixed
