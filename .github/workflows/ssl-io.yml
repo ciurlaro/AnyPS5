@@ -22,7 +22,7 @@ jobs:
       - uses: actions/checkout@v7
         with:
           persist-credentials: false
-          fetch-depth: 3
+          fetch-depth: 5
       - run: |
           git config --global --add safe.directory '*'
           git submodule update --init --recursive --depth 1 --jobs 8
@@ -32,24 +32,30 @@ jobs:
           s=core/libs/tests/GuestLibreSslSslIo.cpp; n=guest_libressl_ssl_io_tests
           build() { cmake --build build --parallel 4 --target $n > build.log 2>&1 || { tail -40 build.log; exit 1; }; }
           build; t=$(find build -name $n -type f | head -1); cp $t fixed; cp $s fixed.cpp
-          git show HEAD~2:$s > $s; build; cp $t main; cp fixed.cpp $s; diff <(git show HEAD~2:$s) $s | head -20 || true
+          git show HEAD~3:$s > $s; build; cp $t main; cp fixed.cpp $s; diff <(git show HEAD~3:$s) $s | head -20 || true
           cat > late.c <<'C'
           #define _GNU_SOURCE
           #include <dlfcn.h>
+          #include <poll.h>
+          #include <stdio.h>
           #include <sys/socket.h>
+          #include <sys/uio.h>
           #include <unistd.h>
-          #include <sys/syscall.h>
-          static void late(void) { if (syscall(SYS_gettid) == getpid()) usleep(20000); }
-          ssize_t recv(int a, void* b, size_t c, int d) { late(); return ((ssize_t (*)(int, void*, size_t, int))dlsym(RTLD_NEXT, "recv"))(a, b, c, d); }
-          ssize_t recvfrom(int a, void* b, size_t c, int d, struct sockaddr* e, socklen_t* f) { late(); return ((ssize_t (*)(int, void*, size_t, int, struct sockaddr*, socklen_t*))dlsym(RTLD_NEXT, "recvfrom"))(a, b, c, d, e, f); }
-          ssize_t recvmsg(int a, struct msghdr* b, int c) { late(); return ((ssize_t (*)(int, struct msghdr*, int))dlsym(RTLD_NEXT, "recvmsg"))(a, b, c); }
+          static __thread int client; static int delays;
+          __attribute__((destructor)) static void done(void) { dprintf(2, "DELAYS %d\n", delays); }
+          static void late(void) { if (client) { __sync_fetch_and_add(&delays, 1); usleep(PAUSE); } }
+          #define NEXT(name) ((__typeof__(&name))dlsym(RTLD_NEXT, #name))
+          int connect(int a, const struct sockaddr* b, socklen_t c) { client = 1; return NEXT(connect)(a, b, c); }
+          ssize_t recv(int a, void* b, size_t c, int d) { late(); return NEXT(recv)(a, b, c, d); }
+          ssize_t recvfrom(int a, void* b, size_t c, int d, struct sockaddr* e, socklen_t* f) { late(); return NEXT(recvfrom)(a, b, c, d, e, f); }
+          int poll(struct pollfd* a, nfds_t b, int c) { late(); return NEXT(poll)(a, b, c); }
+          int ppoll(struct pollfd* a, nfds_t b, const struct timespec* c, const sigset_t* d) { late(); return NEXT(ppoll)(a, b, c, d); }
+          ssize_t recvmsg(int a, struct msghdr* b, int c) { late(); return NEXT(recvmsg)(a, b, c); }
           C
-          gcc-14 -shared -fPIC late.c -o late.so -ldl
+          for ms in 20 100; do gcc-14 -DPAUSE=${ms}000 -shared -fPIC late.c -o late$ms.so -ldl; done
+          objdump -T $(find build -name 'libkernel.prx' | head -1) | grep -wE 'recv|recvfrom|recvmsg|read|readv|connect' || true
           count() { local v=$1 r=$2; shift 2; cp $v $t; local p=0 f=0; for i in $(seq $r); do if "$@" timeout 60 $t data > one.log 2>&1; then p=$((p+1)); else f=$((f+1)); cp one.log fail-$v.log; fi; done; echo "$v [$*] pass=$p fail=$f"; }
-          for v in main fixed; do count $v 20 env LD_PRELOAD=$PWD/late.so; done
-          grep -h 'check failed' fail-main.log || true
-          for v in main fixed; do count $v 100 env; count $v 100 taskset -c 0; done
-          for i in $(seq 16); do (while :; do :; done) & done
-          for v in main fixed; do count $v 100 env; count $v 50 taskset -c 0; done
-          kill $(jobs -p)
+          for ms in 20 100; do for v in main fixed; do count $v 10 env LD_PRELOAD=$PWD/late$ms.so; done; done
+          grep -aE 'DELAYS|check failed|server thread' fail-main.log || true; grep -a . fail-fixed.log | head -5 || true
+          for v in main fixed; do cp $v $t; LD_PRELOAD=$PWD/late100.so $t data 2>&1 | grep -aE 'DELAYS|check failed|server thread' || true; done
           cp fixed $t; ctest --test-dir build -R '^guest_libressl_ssl_io_' 2>&1 | grep -E 'Passed|Failed|tests passed'
