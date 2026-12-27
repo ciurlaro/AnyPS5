@@ -32,9 +32,16 @@ jobs:
       - working-directory: src
         run: |
           cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release -DBUILD_TESTING=ON -DCMAKE_C_COMPILER=gcc-13 -DCMAKE_CXX_COMPILER=g++-13 > configure.log 2>&1 || { tail -30 configure.log; exit 1; }
-          targets=(agc_driver_draw_allocations_tests agc_recorder_kept_bytes_tests agc_driver_storage_cache_budget_tests)
-          for t in "${targets[@]}"; do ninja -C build -t query $t > /dev/null 2>&1 && echo "have $t" || echo "missing $t"; done
-          have=(); for t in "${targets[@]}"; do ninja -C build -t query $t > /dev/null 2>&1 && have+=($t); done
+          ctest --test-dir build -R 'kept_bytes|storage_cache|^agc_driver_draw_allocations' --show-only=json-v1 > tests.json
+          python3 - > targets.txt <<'P'
+          import json,os
+          t=json.load(open('tests.json'))['tests']
+          names={os.path.basename(a) for x in t for a in x.get('command',[]) if a.startswith(os.getcwd()+'/build/') and '.' not in os.path.basename(a)}
+          print('\n'.join(sorted(names)))
+          P
+          have=(); while read -r t; do ninja -C build -t query "$t" > /dev/null 2>&1 && have+=("$t") || echo "no target $t"; done < targets.txt
+          echo "targets: ${have[*]}"
+          [ ${#have[@]} -gt 3 ] || exit 1
           build() { cmake --build build --parallel 4 --target "${have[@]}" > build.log 2>&1 || { tail -40 build.log; exit 1; }; }
           if [ "${{ matrix.variant }}" = fixed ]; then
             sed -i 's/if (open->keptOwners.emplace(owner, bytes)/if (open->keptOwners.try_emplace(owner, bytes)/' core/libs/prx/libSceAgcDriver/Graphics/src/Recorder.cpp
