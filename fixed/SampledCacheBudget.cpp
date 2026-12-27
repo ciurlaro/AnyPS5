@@ -3261,8 +3261,9 @@ void clampedSliceViewTests(Context context) {
     second->MarkDirty();
     Require(UnmappedArrayViewSlice(array).depthOrLastArray == layers - 1u, "an array view whose later slice a pending storage image holds was read as its first slice");
     second->Flush();
+    surface.Commit(sliceBytes, sliceBytes, 0x5a);
+    Require(UnmappedArrayViewSlice(array).depthOrLastArray == layers - 1u, "an array view was read as its first slice after a second slice became readable");
     if (wholeFits) {
-        surface.Commit(sliceBytes, sliceBytes, 0x5a);
         const auto grown = CachedSampledTexture(context, words);
         Require(grown != clamped && !grown->ViewsStorageImage(), "an array view kept its one-slice view after a second slice became readable");
     }
