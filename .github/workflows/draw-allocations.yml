@@ -1,0 +1,35 @@
+name: Draw allocations
+on:
+  push:
+    branches: [ci/draw-allocations]
+permissions:
+  contents: read
+jobs:
+  tests:
+    if: github.repository == 'ciurlaro/AnyPS5'
+    strategy:
+      fail-fast: false
+      matrix:
+        commit: ['35e8d806cd 1f0513ee8a b478a940d7 9b16a2c03a 9f953fcf07 49419415bf d8c6a0e934 d66624960a 818ec14d0f 1472ca4ab8 3005d3b960 e0dbf93015']
+    runs-on: ubuntu-24.04
+    container: ubuntu:24.04
+    timeout-minutes: 90
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - run: |
+          apt-get update -qq
+          DEBIAN_FRONTEND=noninteractive apt-get install -y -qq git ca-certificates curl python3 cmake ninja-build gcc-13 g++-13 pkg-config libx11-dev libxext-dev libxrandr-dev libasound2-dev libudev-dev libpulse-dev mesa-vulkan-drivers libvulkan1 > /dev/null
+      - run: |
+          git config --global --add safe.directory '*'
+          git init -q src && cd src
+          git remote add origin https://github.com/boykopovar/AnyPS5.git
+          git fetch -q --depth 1 origin ${{ matrix.commit }} && git checkout -q FETCH_HEAD
+          git submodule update --init --recursive --depth 1 --jobs 8 > /dev/null 2>&1
+          git log -1 --format='%h %cI %s'
+      - working-directory: src
+        run: |
+          cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release -DBUILD_TESTING=ON -DCMAKE_C_COMPILER=gcc-13 -DCMAKE_CXX_COMPILER=g++-13 > configure.log 2>&1 || { tail -30 configure.log; exit 1; }
+          cmake --build build --parallel 4 --target agc_driver_draw_allocations_tests > build.log 2>&1 || { tail -40 build.log; exit 1; }
+          for i in 1 2 3; do ctest --test-dir build -R '^agc_driver_draw_allocations' --no-tests=error -V 2>&1 | grep -E 'per draw: |allocations made on every draw|more than the|Passed|Failed|Skipped' | cut -c1-260; done
