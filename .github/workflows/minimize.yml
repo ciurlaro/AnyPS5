@@ -21,12 +21,12 @@ jobs:
           git worktree add -q ../old 35e8d806cd || { git fetch -q --depth 1 https://github.com/boykopovar/AnyPS5 35e8d806cd7fb9f186d50196eb71e009b613109f && git worktree add -q ../old FETCH_HEAD; }
           cp -r . ../new
           cat > ../t.sh <<'S'
-          for v in old new; do for i in 1 2; do s=$(date +%s.%N); timeout 90 python3 -u /w/$v/tools/tests/test_frame_capture_minimize_replay.py -v > /tmp/$v.log 2>&1; c=$?; echo "== $v $1 exit $c $(python3 -c "import time;print(round(time.time()-$s,1))") s"; done; python3 /w/$v/tools/tests/test_frame_capture_minimize_replay.py -v --durations 0 2>&1 | grep -E '^[0-9.]+s|FAIL|ERROR|Error|^OK|^Ran' | head -12; done
+          for v in old new; do for i in 1 2; do s=$(date +%s.%N); timeout 90 python3 -u /w/$v/tools/tests/test_frame_capture_minimize_replay.py -v > /tmp/$v.log 2>&1; c=$?; echo "== $v $1 exit $c $(python3 -c "import time;print(round(time.time()-$s,1))") s"; done; python3 /w/$v/tools/tests/test_frame_capture_minimize_replay.py -v --durations 0 2>&1 | grep -E '^[0-9.]+s|FAIL|ERROR|Error|^OK|^Ran' | head -4; done
           S
           sudo mkdir /w; sudo cp -r ../old ../new ../t.sh /w/; sudo chmod -R a+rwX /w
-          bash /w/t.sh host &
-          docker run -d --name a -v /w:/w ${{ matrix.image }} tail -f /dev/null; docker run -d --init --name b -v /w:/w ${{ matrix.image }} tail -f /dev/null
-          for c in a b; do docker exec $c sh -c 'apt-get update -qq && apt-get install -y -qq python3 >/dev/null 2>&1; useradd -m u'; done
+          true &
+          docker run -d --name plain -v /w:/w ${{ matrix.image }} tail -f /dev/null; docker run -d --init --name withinit -v /w:/w ${{ matrix.image }} tail -f /dev/null
+          for c in plain withinit; do docker exec $c sh -c 'apt-get update -qq && apt-get install -y -qq python3 >/dev/null 2>&1; useradd -m u'; done
           wait %1
-          docker exec a runuser -u u -- bash /w/t.sh container > a.log 2>&1 & docker exec b runuser -u u -- bash /w/t.sh container-init > b.log 2>&1 & wait
-          cat a.log b.log; docker exec a ps -ef 2>/dev/null | grep -c defunct
+          docker exec plain runuser -u u -- bash /w/t.sh container > a.log 2>&1 & docker exec withinit runuser -u u -- bash /w/t.sh container-init > b.log 2>&1 & wait
+          cat a.log b.log; docker exec plain ps -ef 2>/dev/null | grep -c defunct
