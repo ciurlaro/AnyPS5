@@ -32,16 +32,21 @@ jobs:
       - working-directory: src
         run: |
           cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release -DBUILD_TESTING=ON -DCMAKE_C_COMPILER=gcc-13 -DCMAKE_CXX_COMPILER=g++-13 > configure.log 2>&1 || { tail -30 configure.log; exit 1; }
-          ctest --test-dir build -R 'kept_bytes|storage_cache|^agc_driver_draw_allocations' --show-only=json-v1 > tests.json
           python3 - > targets.txt <<'P'
-          import json,os
-          t=json.load(open('tests.json'))['tests']
-          names={os.path.basename(a) for x in t for a in x.get('command',[]) if a.startswith(os.getcwd()+'/build/') and '.' not in os.path.basename(a)}
+          import glob,os,re,sys
+          names,missing=set(),[]
+          for f in glob.glob('build/**/CTestTestfile.cmake',recursive=True):
+              for m in re.finditer(r'^\s*add_test\((?:\[=*\[)?"?([^\s"\]]+)"?(?:\]=*\])?\s+(.*)\)$',open(f).read(),re.M):
+                  if not re.search('kept_bytes|storage_cache|^agc_driver_draw_allocations',m[1]): continue
+                  p=[a for a in re.findall(r'"([^"]+)"',m[2]) if a.startswith(os.getcwd()+'/build/') and os.path.basename(a).endswith('_tests')]
+                  names.update(map(os.path.basename,p[:1]))
+                  if not p: missing.append(m[0][:200])
           print('\n'.join(sorted(names)))
+          print('\n'.join(missing),file=sys.stderr)
+          sys.exit(bool(missing) or len(names)<4)
           P
-          have=(); while read -r t; do ninja -C build -t query "$t" > /dev/null 2>&1 && have+=("$t") || echo "no target $t"; done < targets.txt
+          mapfile -t have < targets.txt
           echo "targets: ${have[*]}"
-          [ ${#have[@]} -gt 3 ] || exit 1
           build() { cmake --build build --parallel 4 --target "${have[@]}" > build.log 2>&1 || { tail -40 build.log; exit 1; }; }
           if [ "${{ matrix.variant }}" = fixed ]; then
             sed -i 's/if (open->keptOwners.emplace(owner, bytes)/if (open->keptOwners.try_emplace(owner, bytes)/' core/libs/prx/libSceAgcDriver/Graphics/src/Recorder.cpp
@@ -56,5 +61,6 @@ jobs:
           done
           ctest --test-dir build -R 'kept_bytes|storage_cache' > kept.log 2>&1 || failed=1
           grep -E 'Test +#|tests passed|Skipped|Not Run' kept.log | cut -c1-200
+          grep -q 'Not Run' kept.log && failed=1
           echo "variant=${{ matrix.variant }} failed=$failed"
           exit $failed
