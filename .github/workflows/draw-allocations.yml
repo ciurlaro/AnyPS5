@@ -10,6 +10,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
+        variant: [main, fixed]
         commit: ['418a1af222b0aee51fa66c6c21d927337a878c46']
     runs-on: ubuntu-24.04
     container: ubuntu:24.04
@@ -20,7 +21,7 @@ jobs:
     steps:
       - run: |
           apt-get update -qq
-          DEBIAN_FRONTEND=noninteractive apt-get install -y -qq git ca-certificates curl python3 cmake ninja-build gcc-13 g++-13 pkg-config libx11-dev libxext-dev libxrandr-dev libasound2-dev libudev-dev libpulse-dev mesa-vulkan-drivers libvulkan1 > /dev/null
+          DEBIAN_FRONTEND=noninteractive apt-get install -y -qq git ca-certificates curl python3 cmake ninja-build gcc-13 g++-13 pkg-config libx11-dev libxext-dev libxrandr-dev libasound2-dev libudev-dev libpulse-dev mesa-vulkan-drivers libvulkan1 vulkan-validationlayers > /dev/null
       - run: |
           git config --global --add safe.directory '*'
           git init -q src && cd src
@@ -35,7 +36,18 @@ jobs:
           for t in "${targets[@]}"; do ninja -C build -t query $t > /dev/null 2>&1 && echo "have $t" || echo "missing $t"; done
           have=(); for t in "${targets[@]}"; do ninja -C build -t query $t > /dev/null 2>&1 && have+=($t); done
           build() { cmake --build build --parallel 4 --target "${have[@]}" > build.log 2>&1 || { tail -40 build.log; exit 1; }; }
-          check() { echo "== $1"; for i in 1 2 3; do ctest --test-dir build -R '^agc_driver_draw_allocations' -V 2>&1 | grep -E 'made on every draw|more than the|0xc.*4.000 per draw|\*\*\*|Passed' | cut -c1-230; done; ctest --test-dir build -R 'kept_bytes|storage_cache' 2>&1 | grep -E 'tests passed|\*\*\*' | cut -c1-200; }
-          build; check main
-          sed -i 's/if (open->keptOwners.emplace(owner, bytes)/if (open->keptOwners.try_emplace(owner, bytes)/' core/libs/prx/libSceAgcDriver/Graphics/src/Recorder.cpp
-          git diff --stat; build; check fixed
+          if [ "${{ matrix.variant }}" = fixed ]; then
+            sed -i 's/if (open->keptOwners.emplace(owner, bytes)/if (open->keptOwners.try_emplace(owner, bytes)/' core/libs/prx/libSceAgcDriver/Graphics/src/Recorder.cpp
+            git diff --quiet && { echo "fix not applied"; exit 1; }
+          fi
+          git --no-pager diff
+          build
+          failed=0
+          for i in 1 2 3 4 5; do
+            ctest --test-dir build -R '^agc_driver_draw_allocations' -V > alloc.log 2>&1 || failed=1
+            grep -E 'made on every draw|per draw: |more than the|\*\*\*|Passed|tests passed' alloc.log | cut -c1-230
+          done
+          ctest --test-dir build -R 'kept_bytes|storage_cache' > kept.log 2>&1 || failed=1
+          grep -E 'Test +#|tests passed|Skipped|Not Run' kept.log | cut -c1-200
+          echo "variant=${{ matrix.variant }} failed=$failed"
+          exit $failed
