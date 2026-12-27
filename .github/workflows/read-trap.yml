@@ -25,9 +25,10 @@ jobs:
         with:
           persist-credentials: false
       - run: |
+          set +e
           apt-get update -qq
           DEBIAN_FRONTEND=noninteractive apt-get install -y -qq g++-14 g++ gdb > /dev/null
-          grep -m1 '^model name' /proc/cpuinfo; grep -o -w -m1 'pku' /proc/cpuinfo | head -1; uname -r; cat /proc/sys/vm/unprivileged_userfaultfd
+          grep -m1 '^model name' /proc/cpuinfo; echo "pku $(grep -cw pku /proc/cpuinfo || true)"; uname -r; cat /proc/sys/vm/unprivileged_userfaultfd
           useradd -m u || true; chmod -R a+rwX .
           for cxx in g++-14 g++; do $cxx --version | head -1; for v in old new main; do for o in O3 O0; do
             $cxx -std=c++20 -g -$o -pthread -It/$v/core/libs t/$v/core/libs/tests/LinuxReadTraps.cpp t/$v/core/libs/prx/libc/src/GuestWriteWatch.cpp -o r-$cxx-$v-$o 2> cc.log || { head -20 cc.log; continue; }
