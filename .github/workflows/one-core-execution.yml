@@ -1,0 +1,52 @@
+name: One core execution
+on:
+  push:
+    branches: [ci/one-core-execution]
+permissions:
+  contents: read
+jobs:
+  tests:
+    if: github.repository == 'ciurlaro/AnyPS5'
+    strategy:
+      fail-fast: false
+      matrix:
+        image: ['ubuntu:24.04', 'ubuntu:26.04']
+    runs-on: ubuntu-24.04
+    container: ${{ matrix.image }}
+    timeout-minutes: 120
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - run: |
+          apt-get update -qq
+          DEBIAN_FRONTEND=noninteractive apt-get install -y -qq git ca-certificates curl python3 cmake ninja-build gcc-14 g++-14 pkg-config libx11-dev libxext-dev libxrandr-dev libasound2-dev libudev-dev libpulse-dev mesa-vulkan-drivers libvulkan1 vulkan-tools > /dev/null
+          dpkg-query -W mesa-vulkan-drivers cmake
+          vulkaninfo --summary 2>/dev/null | grep -i -E 'deviceName|driverInfo' || true
+          nproc; free -m
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - run: |
+          git config --global --add safe.directory '*'
+          git submodule update --init --recursive --depth 1 --jobs 8
+      - run: cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release -DBUILD_TESTING=ON -DCMAKE_C_COMPILER=gcc-14 -DCMAKE_CXX_COMPILER=g++-14
+      - run: |
+          targets=(agc_driver_sampled_cache_budget_tests agc_driver_settled_indirect_read_tests agc_driver_settled_empty_indirect_skip_tests agc_driver_rect_list_indirect_tests)
+          build() { cmake --build build --parallel 4 --target "${targets[@]}" > build.log 2>&1 || { tail -40 build.log; exit 1; }; }
+          run() {
+            for cores in 0 0-3; do
+              echo "== $1 cores $cores: clamped slice view, three runs"
+              for i in 1 2 3; do taskset -c $cores ctest --test-dir build -R '^agc_driver_sampled_cache_clamped_slice_view$' --no-tests=error -V 2>&1 | grep -E 'TIMING|Passed|Failed|Timeout|still running|not tested|array view kept|was read' | cut -c1-200 || true; done
+              echo "== $1 cores $cores: indirect tests, 150 runs"
+              for t in agc_driver_settled_indirect_read agc_driver_settled_empty_indirect_skip; do
+                pass=0; fail=0
+                for i in $(seq 150); do if taskset -c $cores ctest --test-dir build -R "^$t\$" --no-tests=error --output-on-failure > one.log 2>&1; then pass=$((pass+1)); else fail=$((fail+1)); cp one.log fail.log; fi; done
+                echo "$t pass=$pass fail=$fail"; if [ $fail -gt 0 ]; then grep -E 'expected|got' fail.log | head -3 | cut -c1-400; fi
+              done
+            done
+          }
+          build; run main
+          cp fixed/*.cpp core/libs/prx/libSceAgcDriver/tests/execution/
+          build; run fixed
+          for cores in 0 0-3; do echo "== all tests of these programs, cores $cores"; taskset -c $cores ctest --test-dir build -R '^agc_driver_(sampled_cache_|settled_|rect_list_)' --output-on-failure 2>&1 | grep -E 'tests passed|Failed|Timeout|Not Run|clamped_slice|settled' | cut -c1-200 || true; done
