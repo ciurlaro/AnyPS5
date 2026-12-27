@@ -1,0 +1,72 @@
+name: Report condition
+on:
+  push:
+    branches: [ci/report-condition]
+permissions:
+  contents: read
+jobs:
+  check:
+    if: github.repository == 'ciurlaro/AnyPS5'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - run: |
+          echo "pull_request success: got $GOT want true"
+          test "$GOT" = true
+        env:
+          GOT: ${{ 'pull_request' == 'pull_request' && 'success' != 'cancelled' || 'pull_request' == 'workflow_dispatch' }}
+      - run: |
+          echo "pull_request failure: got $GOT want true"
+          test "$GOT" = true
+        env:
+          GOT: ${{ 'pull_request' == 'pull_request' && 'failure' != 'cancelled' || 'pull_request' == 'workflow_dispatch' }}
+      - run: |
+          echo "pull_request cancelled: got $GOT want false"
+          test "$GOT" = false
+        env:
+          GOT: ${{ 'pull_request' == 'pull_request' && 'cancelled' != 'cancelled' || 'pull_request' == 'workflow_dispatch' }}
+      - run: |
+          echo "pull_request action_required: got $GOT want true"
+          test "$GOT" = true
+        env:
+          GOT: ${{ 'pull_request' == 'pull_request' && 'action_required' != 'cancelled' || 'pull_request' == 'workflow_dispatch' }}
+      - run: |
+          echo "workflow_dispatch success: got $GOT want true"
+          test "$GOT" = true
+        env:
+          GOT: ${{ 'workflow_dispatch' == 'pull_request' && 'success' != 'cancelled' || 'workflow_dispatch' == 'workflow_dispatch' }}
+      - run: |
+          echo "workflow_dispatch failure: got $GOT want true"
+          test "$GOT" = true
+        env:
+          GOT: ${{ 'workflow_dispatch' == 'pull_request' && 'failure' != 'cancelled' || 'workflow_dispatch' == 'workflow_dispatch' }}
+      - run: |
+          echo "workflow_dispatch cancelled: got $GOT want true"
+          test "$GOT" = true
+        env:
+          GOT: ${{ 'workflow_dispatch' == 'pull_request' && 'cancelled' != 'cancelled' || 'workflow_dispatch' == 'workflow_dispatch' }}
+      - run: |
+          echo "workflow_dispatch action_required: got $GOT want true"
+          test "$GOT" = true
+        env:
+          GOT: ${{ 'workflow_dispatch' == 'pull_request' && 'action_required' != 'cancelled' || 'workflow_dispatch' == 'workflow_dispatch' }}
+      - run: |
+          echo "push success: got $GOT want false"
+          test "$GOT" = false
+        env:
+          GOT: ${{ 'push' == 'pull_request' && 'success' != 'cancelled' || 'push' == 'workflow_dispatch' }}
+      - run: |
+          echo "push failure: got $GOT want false"
+          test "$GOT" = false
+        env:
+          GOT: ${{ 'push' == 'pull_request' && 'failure' != 'cancelled' || 'push' == 'workflow_dispatch' }}
+      - run: |
+          echo "push cancelled: got $GOT want false"
+          test "$GOT" = false
+        env:
+          GOT: ${{ 'push' == 'pull_request' && 'cancelled' != 'cancelled' || 'push' == 'workflow_dispatch' }}
+      - run: |
+          echo "push action_required: got $GOT want false"
+          test "$GOT" = false
+        env:
+          GOT: ${{ 'push' == 'pull_request' && 'action_required' != 'cancelled' || 'push' == 'workflow_dispatch' }}
