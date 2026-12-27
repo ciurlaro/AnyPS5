@@ -1,0 +1,45 @@
+name: Oracle range
+on:
+  push:
+    branches: [ci/oracle-range]
+permissions:
+  contents: read
+jobs:
+  range:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 3
+          persist-credentials: false
+      - name: Compare
+        run: |
+          mkdir -p t/mods
+          printf 'extern "C" __attribute__((sysv_abi)) unsigned long echo(unsigned long a) { return a; }\nextern "C" __attribute__((sysv_abi)) unsigned long keep(const char*) { return 0; }\n' > t/m.cpp
+          g++ -shared -fPIC t/m.cpp -o t/mods/libc.prx
+          row() { printf '%s\tlibc.sprx\t%s\t%s\tr64\tok\t%s\t-\n' "$1" "$2" "$3" "$4"; }
+          { row seed keep s:abcdefg 0x0
+            row whole echo use:seed.0.0.8 0x0067666564636261
+            row last echo use:seed.0.7.1 0x0
+            row end echo use:seed.0.8.0 0x0
+            row past echo use:seed.0.8.1 0x0
+            row over echo use:seed.0.1.8 0x0
+            row wide echo use:seed.0.0.9 0x0
+            row wrap1 echo use:seed.0.18446744073709551615.1 0x0
+            row wrap8 echo use:seed.0.18446744073709551608.8 0x0
+            row after echo i:5 0x5; } > t/rows.tsv
+          git show HEAD~2:tools/library-oracle/replay.cpp > t/before.cpp
+          cp tools/library-oracle/replay.cpp t/after.cpp
+          diff t/before.cpp t/after.cpp || true
+          for v in before after; do
+            g++ -std=c++20 -g -fsanitize=address -Icore/libs t/$v.cpp -ldl -o t/$v
+            echo "== $v"
+            LD_LIBRARY_PATH=$PWD/t/mods t/$v t/mods t/rows.tsv > t/$v.out 2> t/$v.err && echo "exit 0" || echo "exit $?"
+            cat t/$v.out
+            grep -E 'ERROR: AddressSanitizer|^READ of|bytes (before|after)' t/$v.err || echo "no memory error"
+          done
+          grep -q 'ERROR: AddressSanitizer' t/before.err
+          if grep -q 'ERROR: AddressSanitizer' t/after.err; then exit 1; fi
+          test "$(grep -c '^BADSPEC' t/after.out)" = 5
+          grep -q 'compared 5' t/after.out
