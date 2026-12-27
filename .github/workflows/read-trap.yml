@@ -1,0 +1,40 @@
+name: Read trap
+on:
+  push:
+    branches: [ci/read-trap]
+permissions:
+  contents: read
+jobs:
+  test:
+    if: github.repository == 'ciurlaro/AnyPS5'
+    strategy:
+      fail-fast: false
+      matrix:
+        image: ['ubuntu:26.04', 'ubuntu:24.04']
+        copy: [1, 2, 3]
+    runs-on: ubuntu-24.04
+    container:
+      image: ${{ matrix.image }}
+      options: --privileged
+    timeout-minutes: 15
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - run: |
+          apt-get update -qq
+          DEBIAN_FRONTEND=noninteractive apt-get install -y -qq g++-14 g++ gdb > /dev/null
+          grep -m1 '^model name' /proc/cpuinfo; grep -o -w -m1 'pku' /proc/cpuinfo | head -1; uname -r; cat /proc/sys/vm/unprivileged_userfaultfd
+          useradd -m u || true; chmod -R a+rwX .
+          for cxx in g++-14 g++; do $cxx --version | head -1; for v in old new main; do for o in O3 O0; do
+            $cxx -std=c++20 -g -$o -pthread -It/$v/core/libs t/$v/core/libs/tests/LinuxReadTraps.cpp t/$v/core/libs/prx/libc/src/GuestWriteWatch.cpp -o r-$cxx-$v-$o 2> cc.log || { head -20 cc.log; continue; }
+            for user in root u; do line="$cxx $v $o $user:"
+              for m in trap release protect host unknown unregister threads holder trapped generation untrapped rearm fault-fallback publication-invalidator remap; do
+                c=0; runuser -u $user -- timeout 20 ./r-$cxx-$v-$o $m > one.log 2>&1 || c=$?
+                [ $c = 0 ] || { line="$line $m=$c"; cp one.log last-$v-$m.log; }
+              done; echo "$line"; done; done; done; done
+          for f in last-*.log; do [ -s $f ] && { echo "== $f"; head -3 $f; }; done || true
+          for m in protect holder; do gdb -batch -ex 'handle SIGSEGV nostop noprint pass' -ex run -ex 'bt 12' -ex 'info registers rip rsp' -ex 'x/3i $rip' --args ./r-g++-14-main-O3 $m 2>&1 | tail -22; done || true
