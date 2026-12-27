@@ -1,0 +1,130 @@
+name: Oracle mandatory
+on:
+  push:
+    branches: [ci/oracle-mandatory]
+permissions:
+  contents: read
+env:
+  CONFIGURE: >-
+    -G Ninja -DCMAKE_BUILD_TYPE=Release -DBUILD_TESTING=ON
+    -DCMAKE_C_COMPILER=gcc -DCMAKE_CXX_COMPILER=g++
+    -DCMAKE_C_COMPILER_LAUNCHER=ccache -DCMAKE_CXX_COMPILER_LAUNCHER=ccache
+
+jobs:
+  windows:
+    runs-on: windows-latest
+    timeout-minutes: 175
+    env:
+      WINLIBS_RELEASE: 15.2.0posix-14.0.0-ucrt-r7
+      WINLIBS_ZIP: winlibs-x86_64-posix-seh-gcc-15.2.0-mingw-w64ucrt-14.0.0-r7.zip
+      WINLIBS_SHA256: cb2fbad6162540cdf5e1facdce08d4dac359e8cf64f7f696a99274291763b815
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 6
+          persist-credentials: false
+      - id: submodules
+        name: Key the submodules on their commits
+        run: |
+          echo "key=$(git ls-files -s | awk '$1 == "160000" { print $2, $4 }' | cat - .gitmodules | sha256sum | cut -c1-16)" >> "$GITHUB_OUTPUT"
+          echo "ffmpeg=$(git rev-parse HEAD:3rdparty/ffmpeg-core)" >> "$GITHUB_OUTPUT"
+      - id: submodule-cache
+        uses: actions/cache/restore@v6
+        with:
+          path: ${{ runner.temp }}/submodule-gitdirs.tar
+          key: submodule-gitdirs-${{ runner.os }}-${{ steps.submodules.outputs.key }}
+      - name: Check out the submodules
+        run: |
+          if [ -f "$RUNNER_TEMP/submodule-gitdirs.tar" ]; then tar --force-local -xf "$RUNNER_TEMP/submodule-gitdirs.tar"; fi
+          git submodule update --init --recursive --depth 1 --jobs 8
+      - if: steps.submodule-cache.outputs.cache-hit != 'true'
+        run: tar --force-local -cf "$RUNNER_TEMP/submodule-gitdirs.tar" .git/modules
+      - if: steps.submodule-cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v6
+        continue-on-error: true
+        with:
+          path: ${{ runner.temp }}/submodule-gitdirs.tar
+          key: submodule-gitdirs-${{ runner.os }}-${{ steps.submodules.outputs.key }}
+      - name: Point the WinLibs CMake at the CA bundle of Git for Windows
+        run: |
+          for prefix in ucrt64 mingw64; do
+            bundle="C:/Program Files/Git/$prefix/etc/ssl/certs/ca-bundle.crt"
+            if [ -f "$bundle" ]; then echo "SSL_CERT_FILE=$bundle" >> "$GITHUB_ENV"; exit 0; fi
+          done
+          echo "::error::No CA bundle found in Git for Windows"; exit 1
+      - id: toolchain
+        uses: actions/cache@v6
+        with:
+          path: C:\winlibs
+          key: ${{ env.WINLIBS_ZIP }}
+      - if: steps.toolchain.outputs.cache-hit != 'true'
+        run: |
+          curl -sSfL -o "$RUNNER_TEMP/winlibs.zip" "https://github.com/brechtsanders/winlibs_mingw/releases/download/$WINLIBS_RELEASE/$WINLIBS_ZIP"
+          echo "$WINLIBS_SHA256  $RUNNER_TEMP/winlibs.zip" | sha256sum -c -
+          7z x "$RUNNER_TEMP/winlibs.zip" -oC:/winlibs > /dev/null
+      - run: echo 'C:\winlibs\mingw64\bin' >> "$GITHUB_PATH"
+      - uses: hendrikmuhs/ccache-action@v1.2.28
+        with:
+          key: windows
+          restore-keys: ''
+          save: false
+          evict-old-files: job
+      - id: ffmpeg-cache
+        uses: actions/cache/restore@v6
+        with:
+          path: build/externals
+          key: ffmpeg-${{ runner.os }}-winlibs-${{ env.WINLIBS_ZIP }}-${{ steps.submodules.outputs.ffmpeg }}
+      - id: seed-cache
+        uses: actions/cache/restore@v6
+        with:
+          path: configure-seed.cmake
+          key: configure-seed-${{ env.WINLIBS_ZIP }}-${{ steps.submodules.outputs.key }}-${{ hashFiles('CMakeLists.txt', 'cmake/**', 'core/libs/CMakeLists.txt', 'tools/configure_seed.py', '.github/workflows/build.yml') }}
+      - run: mkdir -p build/.cmake/api/v1/query && touch build/.cmake/api/v1/query/codemodel-v2
+      - shell: cmd
+        run: cmake -S . -B build %CONFIGURE% "-DANYPS5_VIDEO_OUT_TEST_DRIVER=windows" "-DANYPS5_AGC_EXECUTION_TESTS=F16ToF32Unpack;F64FmaSubnormals;RegistrationPrepareShutdown"
+      - name: Which libraries select the check
+        run: python tools/oracle_probe.py
+      - name: Before, the script of main
+        run: |
+          git show 192941634f:tools/build_changed_guest_tests.py > tools/build_changed_main.py
+          printf 'core/libs/prx/libSceRtc/Export.cpp\0' > changed.txt
+          s=$SECONDS; python tools/build_changed_main.py build changed.txt --output-log before.log > before.txt 2>&1; echo "exit $? seconds $((SECONDS-s))"
+          grep -E 'ci-timing\] (build [a-z ]*:|ctest:|total)' before.txt | grep -v 'Ninja step'; grep -E 'tests passed' before.txt; grep -c library_oracle before.txt || true
+      - name: After, this change
+        run: |
+          s=$SECONDS; python tools/build_changed_guest_tests.py build changed.txt --output-log after.log > after.txt 2>&1 || { echo "exit $?"; tail -60 after.txt; exit 1; }
+          echo "exit 0 seconds $((SECONDS-s))"
+          grep -E 'ci-timing\] (build [a-z ]*:|ctest:|total)' after.txt | grep -v 'Ninja step'; grep -E 'tests passed|library_oracle' after.txt
+          test "$(grep -cE 'Passed.*' <(grep -E 'library_oracle(_[a-z]+)? \.+ +Passed' after.txt))" = 11
+      - name: Data that cannot be downloaded
+        if: ${{ !cancelled() }}
+        run: |
+          set +e
+          export https_proxy=http://127.0.0.1:9 HTTPS_PROXY=http://127.0.0.1:9 LIBRARY_ORACLE_CACHE="$RUNNER_TEMP/empty"
+          t() { ctest --test-dir build -R '^library_oracle_rtc$' --output-on-failure --output-junit "$1.xml" 2>&1 | grep -E 'Passed|Skipped|Failed|URLError|tests passed|Total Test time' ; echo "ctest exit ${PIPESTATUS[0]}"; }
+          git show 192941634f:tools/check_skips.py > tools/check_skips_main.py
+          cp tools/library-oracle/library_oracle.py ours.py
+          git show 192941634f:tools/library-oracle/library_oracle.py > tools/library-oracle/library_oracle.py
+          echo "== main on GitHub"; t main; python tools/check_skips_main.py build/main.xml --job windows; echo "check_skips exit $?"
+          cp ours.py tools/library-oracle/library_oracle.py
+          echo "== this change on GitHub"; t ours
+          echo "== this change without CI=true"; export CI=; t local; python tools/check_skips.py build/local.xml --job windows || echo "check_skips exit $?"
+          git checkout -q tools/library-oracle/library_oracle.py
+      - name: A regression in a measured function
+        if: ${{ !cancelled() }}
+        run: |
+          python - <<'P'
+          import re
+          p='core/libs/prx/libSceRtc/Export.cpp'; t=open(p,encoding='utf-8').read()
+          n,c=re.subn(r'(int APS5_VABI sceRtcIsLeapYear\(int year\) \{)',r'\1 if (year == 2000) return 0;',t); assert c==1
+          open(p,'w',encoding='utf-8',newline='').write(n)
+          P
+          git diff --stat
+          for v in main guest_tests; do
+            f=tools/build_changed_$v.py
+            python $f build changed.txt --output-log r.log > r.txt 2>&1 && echo "$v exit 0" || echo "$v exit $?"
+            grep -E 'tests passed|NEW |\(Failed\)' r.txt || true
+          done
