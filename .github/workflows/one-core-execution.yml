@@ -57,5 +57,9 @@ jobs:
           limited '25000 100000' max 0-3
           limited '100000 100000' 2G 0-3
           limited '100000 100000' max 0
-          for v in main fixed; do cp ${v}_tests $t; echo "== whole program tests $v"; ctest --test-dir build -R '^agc_driver_(sampled_|resource_cache_|recover_|settled_|rect_list_nan)' --output-on-failure 2>&1 | grep -E 'tests passed|Failed|Timeout|Not Run|clamped_slice' | cut -c1-200 || true; done
-          for i in $(seq 100); do ctest --test-dir build -R '^agc_driver_settled_indirect_read$' > one.log 2>&1 || { echo settled failed; cat one.log; }; done; echo settled loop done
+          cp fixed_tests $t; for i in 1 2 3; do ctest --test-dir build -R '^agc_driver_(sampled_|resource_cache_|recover_|settled_|rect_list_nan)' 2>&1 | grep -E 'tests passed|Failed|Timeout|Not Run|clamped_slice' | cut -c1-200 || true; done
+          p=0; f=0; for i in $(seq 300); do if ctest --test-dir build -R '^agc_driver_settled_indirect_read$' > one.log 2>&1; then p=$((p+1)); else f=$((f+1)); cat one.log; fi; done; echo "settled fixed pass=$p fail=$f"
+          s=core/libs/prx/libSceAgcDriver/Graphics/src/ShaderResources.cpp; cp $s keep.cpp
+          mutate() { echo "== broken driver: $1"; python3 -c 'import sys; p,a,b=sys.argv[1:]; s=open(p).read(); assert s.count(a)==1, s.count(a); open(p,"w").write(s.replace(a,b))' $s "$2" "$3"; build; ctest --test-dir build -R '^agc_driver_sampled_cache_clamped_slice_view$' -V 2>&1 | grep -E 'was read|array view|Passed|Failed' | grep -v 'starts in no' | cut -c1-260 || true; cp keep.cpp $s; }
+          mutate 'ignores pending images' 'if (StorageTexture::AnyPendingOverlaps(later)) return resource;' ''
+          mutate 'ignores newly readable slices' 'if (end > sliceEnd) return resource;' '(void)end; (void)begin;'
