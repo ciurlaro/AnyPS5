@@ -3197,6 +3197,8 @@ void lookupMemoProofTests(const Context& context, const std::string& mode) {
 }
 
 void clampedSliceViewTests(Context context) {
+    const auto t0 = std::chrono::steady_clock::now();
+    const auto mark = [&](const char* n) { std::fprintf(stderr, "TIMING %s %.2f\n", n, std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count()); };
     PlaceholderImages placeholders(context);
     context.placeholderImages = &placeholders;
     TextureCache textures(context);
@@ -3246,6 +3248,7 @@ void clampedSliceViewTests(Context context) {
     frontSlices->MarkDirty();
     Require(UnmappedArrayViewSlice(array).depthOrLastArray == layers - 1u, "an array view whose first layers a pending storage image holds was read as its first slice");
     frontSlices->Flush();
+    mark("front-flushed");
     Require(UnmappedArrayViewSlice(array).depthOrLastArray == 0u, "an array view was not read as its first slice once no pending image held its layers");
     auto secondSlice = slice;
     secondSlice.baseAddress += sliceBytes;
@@ -3254,9 +3257,11 @@ void clampedSliceViewTests(Context context) {
     second->MarkDirty();
     Require(UnmappedArrayViewSlice(array).depthOrLastArray == layers - 1u, "an array view whose later slice a pending storage image holds was read as its first slice");
     second->Flush();
+    mark("second-flushed");
     if (wholeFits) {
         surface.Commit(sliceBytes, sliceBytes, 0x5a);
         const auto grown = CachedSampledTexture(context, words);
+    mark("grown-read");
         Require(grown != clamped && !grown->ViewsStorageImage(), "an array view kept its one-slice view after a second slice became readable");
     }
     source->Flush();

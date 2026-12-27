@@ -10,9 +10,11 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        image: ['ubuntu:24.04', 'ubuntu:26.04']
+        image: ['ubuntu:24.04']
     runs-on: ubuntu-24.04
-    container: ${{ matrix.image }}
+    container:
+      image: ${{ matrix.image }}
+      options: --privileged
     timeout-minutes: 120
     defaults:
       run:
@@ -20,7 +22,7 @@ jobs:
     steps:
       - run: |
           apt-get update -qq
-          DEBIAN_FRONTEND=noninteractive apt-get install -y -qq git ca-certificates curl python3 cmake ninja-build gcc-14 g++-14 pkg-config libx11-dev libxext-dev libxrandr-dev libasound2-dev libudev-dev libpulse-dev mesa-vulkan-drivers libvulkan1 vulkan-tools > /dev/null
+          DEBIAN_FRONTEND=noninteractive apt-get install -y -qq git ca-certificates curl python3 cmake ninja-build gcc-14 g++-14 pkg-config libx11-dev libxext-dev libxrandr-dev libasound2-dev libudev-dev libpulse-dev mesa-vulkan-drivers libvulkan1 vulkan-tools vulkan-validationlayers time > /dev/null
           dpkg-query -W mesa-vulkan-drivers cmake
           vulkaninfo --summary 2>/dev/null | grep -i -E 'deviceName|driverInfo' || true
           nproc; free -m
@@ -34,19 +36,27 @@ jobs:
       - run: |
           targets=(agc_driver_sampled_cache_budget_tests agc_driver_settled_indirect_read_tests agc_driver_settled_empty_indirect_skip_tests agc_driver_rect_list_indirect_tests)
           build() { cmake --build build --parallel 4 --target "${targets[@]}" > build.log 2>&1 || { tail -40 build.log; exit 1; }; }
-          run() {
-            for cores in 0 0-3; do
-              echo "== $1 cores $cores: clamped slice view, three runs"
-              for i in 1 2 3; do taskset -c $cores ctest --test-dir build -R '^agc_driver_sampled_cache_clamped_slice_view$' --no-tests=error -V 2>&1 | grep -E 'TIMING|Passed|Failed|Timeout|still running|not tested|array view kept|was read' | cut -c1-200 || true; done
-              echo "== $1 cores $cores: indirect tests, 150 runs"
-              for t in agc_driver_settled_indirect_read agc_driver_settled_empty_indirect_skip; do
-                pass=0; fail=0
-                for i in $(seq 150); do if taskset -c $cores ctest --test-dir build -R "^$t\$" --no-tests=error --output-on-failure > one.log 2>&1; then pass=$((pass+1)); else fail=$((fail+1)); cp one.log fail.log; fi; done
-                echo "$t pass=$pass fail=$fail"; if [ $fail -gt 0 ]; then grep -E 'expected|got' fail.log | head -3 | cut -c1-400; fi
-              done
+          t=build/tests/agc_driver_sampled_cache_budget_tests
+          build; cp $t main_tests
+          cp fixed/*.cpp core/libs/prx/libSceAgcDriver/tests/execution/
+          build; cp $t fixed_tests
+          mount | grep cgroup | head -3; cat /sys/fs/cgroup/cgroup.controllers || true
+          mkdir -p /sys/fs/cgroup/init; for p in $(cat /sys/fs/cgroup/cgroup.procs); do echo $p > /sys/fs/cgroup/init/cgroup.procs 2>/dev/null || true; done
+          echo '+cpu +memory' > /sys/fs/cgroup/cgroup.subtree_control || true
+          mkdir -p /sys/fs/cgroup/limited; swapon --show; free -m
+          limited() {
+            echo "$1" > /sys/fs/cgroup/limited/cpu.max; echo "$2" > /sys/fs/cgroup/limited/memory.max
+            for v in main fixed; do
+              echo "== $v cpu.max='$1' memory.max=$2 cores=$3"
+              ( echo $BASHPID > /sys/fs/cgroup/limited/cgroup.procs; cp ${v}_tests $t; ANYPS5_NO_SHADER_CACHE=1 taskset -c $3 /usr/bin/env time -f 'wall %e s, peak %M KiB' timeout 120 $t clamped-slice-view 2>&1 | grep -E 'TIMING|wall|still running|passed|graphics:|not tested|Killed' | cut -c1-160 ) || true
+              cat /sys/fs/cgroup/limited/memory.peak || true
             done
           }
-          build; run main
-          cp fixed/*.cpp core/libs/prx/libSceAgcDriver/tests/execution/
-          build; run fixed
-          for cores in 0 0-3; do echo "== all tests of these programs, cores $cores"; taskset -c $cores ctest --test-dir build -R '^agc_driver_(sampled_cache_|settled_|rect_list_)' --output-on-failure 2>&1 | grep -E 'tests passed|Failed|Timeout|Not Run|clamped_slice|settled' | cut -c1-200 || true; done
+          limited 'max 100000' max 0-3
+          limited '100000 100000' max 0-3
+          limited '50000 100000' max 0-3
+          limited '25000 100000' max 0-3
+          limited '100000 100000' 3G 0-3
+          limited '100000 100000' 2G 0-3
+          limited '100000 100000' max 0
+          for v in main fixed; do echo "== neighbours $v"; cp ${v}_tests $t; ctest --test-dir build -R '^agc_driver_sampled_cache_budget(_no_snapshot_digest|_without_storage_image_multisample)?$' -V 2>&1 | grep -v -E '^(UpdateCTest|Test project|Constructing)' | cut -c1-260 | tail -30; done
