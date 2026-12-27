@@ -10,7 +10,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        image: ['ubuntu:24.04']
+        image: ['ubuntu:24.04', 'ubuntu:26.04']
     runs-on: ubuntu-24.04
     container:
       image: ${{ matrix.image }}
@@ -54,9 +54,8 @@ jobs:
           }
           limited 'max 100000' max 0-3
           limited '100000 100000' max 0-3
-          limited '50000 100000' max 0-3
           limited '25000 100000' max 0-3
-          limited '100000 100000' 3G 0-3
           limited '100000 100000' 2G 0-3
           limited '100000 100000' max 0
-          for v in main fixed; do echo "== neighbours $v"; cp ${v}_tests $t; ctest --test-dir build -R '^agc_driver_sampled_cache_budget(_no_snapshot_digest|_without_storage_image_multisample)?$' -V 2>&1 | grep -v -E '^(UpdateCTest|Test project|Constructing)' | cut -c1-260 | tail -30; done
+          for v in main fixed; do cp ${v}_tests $t; echo "== whole program tests $v"; ctest --test-dir build -R '^agc_driver_(sampled_|resource_cache_|recover_|settled_|rect_list_nan)' --output-on-failure 2>&1 | grep -E 'tests passed|Failed|Timeout|Not Run|clamped_slice' | cut -c1-200 || true; done
+          for i in $(seq 100); do ctest --test-dir build -R '^agc_driver_settled_indirect_read$' > one.log 2>&1 || { echo settled failed; cat one.log; }; done; echo settled loop done

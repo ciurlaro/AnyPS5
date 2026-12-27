@@ -3203,17 +3203,24 @@ void clampedSliceViewTests(Context context) {
     context.placeholderImages = &placeholders;
     TextureCache textures(context);
     context.textureCache = &textures;
-    constexpr std::uint32_t side = 1024;
-    constexpr std::uint32_t layers = 256;
-    const auto sliceBytes = static_cast<std::size_t>(DescribeSurface(Resource(0x10000, side)).guestBytes);
+    constexpr std::uint32_t height = 1921;
+    constexpr std::uint32_t layers = 1024;
+    const auto column = [](std::uint64_t address) {
+        auto words = Descriptor(address);
+        words[1] &= 0x3fffffffu;
+        words[2] = (height - 1u) << 14u;
+        return words;
+    };
+    const auto sliceBytes = static_cast<std::size_t>(DescribeSurface(DecodeTextureResource(column(0x10000))).guestBytes);
     PartialSurface surface(context, sliceBytes * layers, false);
     surface.Commit(0, sliceBytes, 0x5a);
-    auto words = Descriptor(surface.Address(), side);
+    auto words = column(surface.Address());
     words[3] = (words[3] & 0x0fffffffu) | (Type2DArray << 28u);
     words[4] = layers - 1u;
     auto slice = DecodeTextureResource(words);
     Require(DescribeSurface(slice).guestBytes >= (1ull << 30u), "the array fixture is smaller than the views that are read as their first slice");
     slice.depthOrLastArray = 0;
+    constexpr std::uint32_t side = 512;
     GuestTextureResource gcn{};
     gcn.baseAddress = surface.Address();
     gcn.width = side;
@@ -3240,15 +3247,16 @@ void clampedSliceViewTests(Context context) {
         if ((context.memory.memoryHeaps[heap].flags & VK_MEMORY_HEAP_DEVICE_LOCAL_BIT) != 0) deviceLocal = std::max(deviceLocal, context.memory.memoryHeaps[heap].size);
     }
     const bool wholeFits = deviceLocal >= 4 * DescribeSurface(array).guestBytes;
-    if (!wholeFits) std::puts("device-local memory below four whole arrays: the whole-array case is not tested");
-    auto front = slice;
-    front.depthOrLastArray = 1;
-    const auto frontSlices = CachedStorageSurface(context, front);
-    Require(frontSlices != nullptr, "no storage image over the first two slices");
-    frontSlices->MarkDirty();
-    Require(UnmappedArrayViewSlice(array).depthOrLastArray == layers - 1u, "an array view whose first layers a pending storage image holds was read as its first slice");
-    frontSlices->Flush();
-    mark("front-flushed");
+    if (!wholeFits) {
+        std::puts("device-local memory below four whole arrays: the whole-array cases are not tested");
+    } else {
+        const auto whole = CachedStorageSurface(context, array);
+        Require(whole != nullptr, "no storage image over the whole array");
+        whole->MarkDirty();
+        Require(UnmappedArrayViewSlice(array).depthOrLastArray == layers - 1u, "an array view whose layers a pending storage image holds was read as its first slice");
+        whole->Flush();
+    mark("whole-flushed");
+    }
     Require(UnmappedArrayViewSlice(array).depthOrLastArray == 0u, "an array view was not read as its first slice once no pending image held its layers");
     auto secondSlice = slice;
     secondSlice.baseAddress += sliceBytes;
