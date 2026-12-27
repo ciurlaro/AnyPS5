@@ -3201,8 +3201,9 @@ void clampedSliceViewTests(Context context) {
     context.placeholderImages = &placeholders;
     TextureCache textures(context);
     context.textureCache = &textures;
-    constexpr std::uint32_t height = 1921;
-    constexpr std::uint32_t layers = 1024;
+    constexpr std::uint32_t side = 1024;
+    constexpr std::uint32_t height = 8065;
+    constexpr std::uint32_t layers = 256;
     const auto column = [](std::uint64_t address) {
         auto words = Descriptor(address);
         words[1] &= 0x3fffffffu;
@@ -3218,7 +3219,6 @@ void clampedSliceViewTests(Context context) {
     auto slice = DecodeTextureResource(words);
     Require(DescribeSurface(slice).guestBytes >= (1ull << 30u), "the array fixture is smaller than the views that are read as their first slice");
     slice.depthOrLastArray = 0;
-    constexpr std::uint32_t side = 512;
     GuestTextureResource gcn{};
     gcn.baseAddress = surface.Address();
     gcn.width = side;
@@ -3265,7 +3265,7 @@ void clampedSliceViewTests(Context context) {
     Require(UnmappedArrayViewSlice(array).depthOrLastArray == layers - 1u, "an array view was read as its first slice after a second slice became readable");
     if (wholeFits) {
         const auto grown = CachedSampledTexture(context, words);
-        Require(grown != clamped && !grown->ViewsStorageImage(), "an array view kept its one-slice view after a second slice became readable");
+        Require(grown != clamped && !grown->ViewsStorageImage() && grown->SampledViewRange(false).layers == layers, "an array view kept its one-slice view after a second slice became readable");
     }
     source->Flush();
 }
