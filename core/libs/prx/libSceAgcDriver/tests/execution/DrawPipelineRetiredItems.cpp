@@ -1,3 +1,4 @@
+#include "prx/libSceAgcDriver/Execution/include/Driver.hpp"
 #include "prx/libSceAgcDriver/Execution/include/Driver/Draw/DrawPipeline.hpp"
 #include <iostream>
 #include <memory>
@@ -41,10 +42,12 @@ int main() {
         if (DrawPipeline::Depth() == 0) return 77;
         RetiredItemLeavesTheEnqueuingThread();
         RanJobLeavesTheEnqueuingThread();
+        AgcDriverShutdown_nid_postfix();
         std::cout << "retired draw pipeline items tests passed\n";
         return 0;
     } catch (const std::exception& error) {
         std::cerr << error.what() << '\n';
+        try { AgcDriverShutdown_nid_postfix(); } catch (...) {}
         return 1;
     }
 }

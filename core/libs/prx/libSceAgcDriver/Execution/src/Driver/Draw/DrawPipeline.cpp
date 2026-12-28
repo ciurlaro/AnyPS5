@@ -778,6 +778,7 @@ void DrawPipeline::run() {
                 idle.notify_all();
             }
         }
+        if (const char* late = std::getenv("CI_LATE_US"); late != nullptr && emptied) std::this_thread::sleep_for(std::chrono::microseconds(std::atoi(late)));
         if (emptied && this == &Queue0()) Driver::Get().WakeDormantQueue0();
     }
     runningCommitters.fetch_sub(1, std::memory_order_acq_rel);

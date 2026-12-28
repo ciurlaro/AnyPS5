@@ -10,6 +10,7 @@
 #include <algorithm>
 #include <condition_variable>
 #include <exception>
+#include <chrono>
 #include <future>
 #include <mutex>
 #include <thread>
@@ -41,6 +42,13 @@ std::thread::id shutdownThread;
 bool shutdownStarted = false;
 bool shutdownFinished = false;
 std::exception_ptr shutdownFailure;
+bool sourceGone = false;
+struct SourceGone {
+    ~SourceGone() {
+        sourceGone = true;
+        if (const char* text = std::getenv("CI_EXIT_US")) std::this_thread::sleep_for(std::chrono::microseconds(std::atoi(text)));
+    }
+} sourceGoneMarker;
 std::stop_source shutdownSource;
 std::atomic<bool> exitRequested{false};
 std::atomic<bool> exitStarted{false};
@@ -58,6 +66,7 @@ extern "C" std::stop_token LibcShutdownToken_nid_postfix() {
 }
 
 extern "C" void LibcRequestShutdown_nid_postfix() {
+    if (sourceGone) { std::fputs("CI: used after destruction\n", stderr); std::fflush(stderr); }
     shutdownSource.request_stop();
 }
 

@@ -1,0 +1,61 @@
+name: Trap exit
+on:
+  push:
+    branches: [ci/trap-exit]
+permissions:
+  contents: read
+jobs:
+  test:
+    if: github.repository == 'ciurlaro/AnyPS5'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 120
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - run: |
+          sudo apt-get update -qq
+          sudo DEBIAN_FRONTEND=noninteractive apt-get install -y -qq ninja-build pkg-config gdb libx11-dev libxext-dev libxrandr-dev libasound2-dev libudev-dev libpulse-dev > /dev/null
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+          submodules: recursive
+          fetch-depth: 2
+      - name: Build
+        run: |
+          cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release -DBUILD_TESTING=ON -DCMAKE_C_COMPILER=gcc -DCMAKE_CXX_COMPILER=g++ > configure.log 2>&1 || { tail -40 configure.log; exit 1; }
+          d=core/libs/prx/libSceAgcDriver/tests/execution
+          names="agc_driver_label_trap_committer_resolve_tests agc_driver_draw_pipeline_retired_items_tests"
+          b() { cmake --build build --parallel 4 --target $names > build.log 2>&1 || { tail -40 build.log; exit 1; }; for n in $names; do t=$(find build -name $n -type f | head -1); cp $t $(dirname $t)/$n-$1; done; }
+          b fixed
+          git show HEAD~1:$d/LabelTrapCommitterResolve.cpp > $d/LabelTrapCommitterResolve.cpp
+          git show HEAD~1:$d/DrawPipelineRetiredItems.cpp > $d/DrawPipelineRetiredItems.cpp
+          b main
+          find build -name '*_tests-*' -type f
+      - name: Forced order
+        run: |
+          export ANYPS5_NO_SHADER_CACHE=1
+          cat > forced.sh <<'S'
+          u=0; h=0; p=0; f=0
+          for i in $(seq 200); do
+            CI_LATE_US=100000 CI_EXIT_US=300000 timeout -s KILL 5 $1 > forced.$2 2>&1; c=$?
+            grep -q 'used after destruction' forced.$2 && u=$((u+1))
+            case $c in 0) p=$((p+1));; 137) h=$((h+1));; *) f=$((f+1)); tail -3 forced.$2;; esac
+          done
+          echo "FORCED $(basename $1) used-after-destruction=$u passed=$p hung=$h failed=$f of 200"
+          S
+          c=0; for t in $(find $PWD/build -name '*_tests-*' -type f | sort); do bash forced.sh $t $c & c=$((c+1)); done; wait
+      - name: Unforced
+        if: ${{ !cancelled() }}
+        run: |
+          export ANYPS5_NO_SHADER_CACHE=1
+          cat > free.sh <<'S'
+          u=0; h=0; p=0; f=0
+          for i in $(seq 20000); do
+            taskset -c $2 timeout -s KILL 5 $1 > free.$2 2>&1; c=$?
+            grep -q 'used after destruction' free.$2 && u=$((u+1))
+            case $c in 0) p=$((p+1));; 137) h=$((h+1));; *) f=$((f+1)); tail -3 free.$2;; esac
+          done
+          echo "FREE $(basename $1) used-after-destruction=$u passed=$p hung=$h failed=$f"
+          S
+          c=0; for t in $(find $PWD/build -name '*_tests-*' -type f | sort); do bash free.sh $t $c & c=$((c+1)); done; wait
