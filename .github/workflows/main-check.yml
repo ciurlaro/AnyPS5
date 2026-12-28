@@ -22,7 +22,7 @@ jobs:
     steps:
       - run: |
           apt-get update -qq
-          DEBIAN_FRONTEND=noninteractive apt-get install -y -qq sudo locales pipx git ca-certificates curl python3 cmake ninja-build gcc g++ binutils pkg-config nodejs libx11-dev libxext-dev libxrandr-dev libasound2-dev libudev-dev libpulse-dev libvulkan1 vulkan-tools time tzdata unzip > /dev/null
+          DEBIAN_FRONTEND=noninteractive apt-get install -y -qq sudo locales xz-utils file git ca-certificates curl python3 cmake ninja-build gcc g++ binutils pkg-config nodejs libx11-dev libxext-dev libxrandr-dev libasound2-dev libudev-dev libpulse-dev libvulkan1 vulkan-tools time tzdata unzip > /dev/null
           dpkg-query -W cmake gcc; localedef -i en_US -f ISO-8859-1 en_US.ISO-8859-1
           nproc; free -m; df -h .
       - uses: actions/checkout@v7
