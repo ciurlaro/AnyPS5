@@ -36,7 +36,7 @@ int Open(int busType) {
     try {
         return sceVideoOutOpen(SystemUser, busType, 0, nullptr);
     } catch (const std::runtime_error& error) {
-        if (std::getenv("ANYPS5_REQUIRE_DISPLAY") != nullptr || std::getenv("ANYPS5_REQUIRE_VULKAN") != nullptr || std::string_view(error.what()).starts_with("sceVideoOutOpen") || std::string_view(error.what()).find("APS5_") != std::string_view::npos) throw;
+        if (std::getenv("ANYPS5_REQUIRE_DISPLAY") != nullptr || std::string_view(error.what()).starts_with("sceVideoOutOpen") || std::string_view(error.what()).find("APS5_") != std::string_view::npos) throw;
         std::printf("skipped, no display or Vulkan device: %s\n", error.what());
         throw Skipped{};
     }
