@@ -10,16 +10,18 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        state: [before, after]
+        state: [before, first, after]
     runs-on: ubuntu-24.04
     timeout-minutes: 150
     steps:
       - uses: actions/checkout@v7
         with:
           persist-credentials: false
-          fetch-depth: 3
+          fetch-depth: 5
       - if: matrix.state == 'before'
-        run: git show HEAD~2:core/libs/tests/GuestVideoOutHmd2.cpp > core/libs/tests/GuestVideoOutHmd2.cpp; git diff --stat
+        run: git show HEAD~3:core/libs/tests/GuestVideoOutHmd2.cpp > core/libs/tests/GuestVideoOutHmd2.cpp; git diff --stat
+      - if: matrix.state == 'first'
+        run: git show HEAD~1:core/libs/tests/GuestVideoOutHmd2.cpp > core/libs/tests/GuestVideoOutHmd2.cpp; git diff --stat
       - run: |
           sudo apt-get update -qq
           sudo apt-get install -y -qq ninja-build xvfb mesa-vulkan-drivers libx11-dev libxext-dev libxrandr-dev libxcursor-dev libxi-dev libxss-dev libasound2-dev libudev-dev libpulse-dev libvulkan1 > /dev/null
@@ -35,4 +37,5 @@ jobs:
           t "no display, display required" ANYPS5_REQUIRE_DISPLAY=1
           Xvfb :99 -screen 0 1920x1080x24 > xvfb.log 2>&1 & sleep 3
           t "virtual display, both required" DISPLAY=:99 ANYPS5_REQUIRE_DISPLAY=1 ANYPS5_REQUIRE_VULKAN=1
+          t "virtual display, no Vulkan driver, Vulkan required" DISPLAY=:99 ANYPS5_REQUIRE_VULKAN=1 VK_DRIVER_FILES=/nonexistent.json VK_ICD_FILENAMES=/nonexistent.json
           true
