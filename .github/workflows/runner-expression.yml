@@ -1,0 +1,20 @@
+name: Runner expression
+on:
+  push:
+    branches: [ci/runner-expression]
+permissions:
+  contents: read
+jobs:
+  real:
+    runs-on: ${{ fromJSON(github.event_name == 'push' && github.ref == 'refs/heads/main' && !github.event.repository.fork && '["self-hosted", "linux", "x64", "anyps5"]' || '["ubuntu-latest"]') }}
+    timeout-minutes: 5
+    steps:
+      - env:
+          FORK: ${{ toJSON(github.event.repository.fork) }}
+          UPSTREAM_MAIN_PUSH: ${{ toJSON(fromJSON('push' == 'push' && 'refs/heads/main' == 'refs/heads/main' && !false && '["self-hosted", "linux", "x64", "anyps5"]' || '["ubuntu-latest"]')) }}
+          FORK_MAIN_PUSH: ${{ toJSON(fromJSON('push' == 'push' && 'refs/heads/main' == 'refs/heads/main' && !github.event.repository.fork && '["self-hosted", "linux", "x64", "anyps5"]' || '["ubuntu-latest"]')) }}
+          UPSTREAM_BRANCH_PUSH: ${{ toJSON(fromJSON('push' == 'push' && 'refs/heads/x' == 'refs/heads/main' && !false && '["self-hosted", "linux", "x64", "anyps5"]' || '["ubuntu-latest"]')) }}
+          UPSTREAM_PULL_REQUEST: ${{ toJSON(fromJSON('pull_request' == 'push' && 'refs/pull/7/merge' == 'refs/heads/main' && !false && '["self-hosted", "linux", "x64", "anyps5"]' || '["ubuntu-latest"]')) }}
+          UPSTREAM_MAIN_DISPATCH: ${{ toJSON(fromJSON('workflow_dispatch' == 'push' && 'refs/heads/main' == 'refs/heads/main' && !false && '["self-hosted", "linux", "x64", "anyps5"]' || '["ubuntu-latest"]')) }}
+        run: |
+          for v in FORK UPSTREAM_MAIN_PUSH FORK_MAIN_PUSH UPSTREAM_BRANCH_PUSH UPSTREAM_PULL_REQUEST UPSTREAM_MAIN_DISPATCH; do echo "RESULT $v $(printf '%s' "${!v}" | tr -d '\n ')"; done
