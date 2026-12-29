@@ -427,8 +427,11 @@ void RunCases(AgcDriver::VulkanDevice& device, const ShaderRecompiler::SpirvTarg
 
 }
 
-int main() {
+int main(int argc, char** argv) {
     try {
+        const std::string mode = argc == 2 ? argv[1] : "";
+        Require(argc == 1 || mode == "--wrapped" || mode == "--mirrored" || mode == "--border", "expected no argument or --wrapped, --mirrored or --border");
+        const auto clamp = mode == "--wrapped" ? Wrapped : mode == "--mirrored" ? Mirrored : mode == "--border" ? Border : LastTexel;
         const auto device = OpenVulkanTestDevice();
         if (!device) return VulkanTestSkipped;
         if (!TargetHasCapability(device->Target(), spv::CapabilityImageGatherExtended) || !device->Target().nonConstantImageOffsets) {
@@ -440,21 +443,21 @@ int main() {
         narrow.texelOffsetLimits = {-8, 7, -8, 7};
         auto wide = device->Target();
         wide.texelOffsetLimits = {};
-        std::vector<std::uint32_t> wideSpirv;
-        std::vector<std::uint32_t> narrowSpirv;
-        RunCompute(*device, narrow, LastTexel, "cached narrow:", &narrowSpirv);
-        RunCompute(*device, wide, LastTexel, "cached wide:", &wideSpirv);
-        Require(wideSpirv != narrowSpirv, "image sample offset range: the cache returned the narrow module for a wide target");
-        for (const auto& [target, name] : {std::pair{device->Target(), std::string("device limits")}, std::pair{narrow, std::string("-8..7 limits")}}) {
-            for (const auto clamp : {LastTexel, Wrapped, Mirrored, Border}) {
-                const auto label = name + ", clamp mode " + std::to_string(clamp) + ":";
-                RunCompute(*device, target, clamp, label);
-                RunPixel(*device, target, clamp, label);
-                for (const float bias : {-16.0f, -1.0f}) RunCompute(*device, target, clamp, label + " sampler bias " + std::to_string(bias), nullptr, bias);
-                RunCompute(*device, target, clamp, label + " sampler max LOD 1", nullptr, 0.0f, 2.0f);
-            }
+        if (clamp == LastTexel) {
+            std::vector<std::uint32_t> wideSpirv;
+            std::vector<std::uint32_t> narrowSpirv;
+            RunCompute(*device, narrow, LastTexel, "cached narrow:", &narrowSpirv);
+            RunCompute(*device, wide, LastTexel, "cached wide:", &wideSpirv);
+            Require(wideSpirv != narrowSpirv, "image sample offset range: the cache returned the narrow module for a wide target");
         }
-        RunBiasClamp(*device, narrow);
+        for (const auto& [target, name] : {std::pair{device->Target(), std::string("device limits")}, std::pair{narrow, std::string("-8..7 limits")}}) {
+            const auto label = name + ", clamp mode " + std::to_string(clamp) + ":";
+            RunCompute(*device, target, clamp, label);
+            RunPixel(*device, target, clamp, label);
+            for (const float bias : {-16.0f, -1.0f}) RunCompute(*device, target, clamp, label + " sampler bias " + std::to_string(bias), nullptr, bias);
+            RunCompute(*device, target, clamp, label + " sampler max LOD 1", nullptr, 0.0f, 2.0f);
+        }
+        if (clamp == LastTexel) RunBiasClamp(*device, narrow);
         std::puts("image sample offset range tests passed");
         return 0;
     } catch (const std::exception& error) {

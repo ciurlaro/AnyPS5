@@ -78,8 +78,8 @@ jobs:
           run() { timeout 300 runuser -u runner-user -- env HOME=/home/runner-user CI=true ANYPS5_REQUIRE_VULKAN=1 GALLIUM_OVERRIDE_CPU_CAPS=avx "$@"; }
           h() { echo "== $1"; run ctest --test-dir build -R '^agc_driver_image_sample_offset_range' --output-on-failure --timeout 120 --no-tests=error > o.log 2>&1; echo "ctest exit $?"; grep -aE "Test +#|tests passed|AGC graphics:|limits|range tests passed" o.log | cut -c1-300; }
           b() { cmake --build build --parallel 4 --target agc_driver_image_sample_offset_range_tests > b2.log 2>&1 || tail -30 b2.log; chown -R runner-user .; }
-          d() { echo "== $1"; t=$(find build -name agc_driver_image_sample_offset_range_tests -type f | sed -n 1p); run ANYPS5_NO_SHADER_CACHE=1 "$t" > d.log 2>&1; echo "exit $?"; grep -a "^DIAG " d.log | cut -c1-330 | sed -n 1,120p; grep -a "^DIAGC" d.log; echo "ok $(grep -ac '^DIAGOK' d.log) wrong $(grep -ac '^DIAG .*wrong' d.log)"; }
-          cp diag_wqm.cpp $F; b; d "every case, whole quad mode only"
-          cp wqm_fixed.cpp $F; git diff --stat -- core; b; h after; h again
+          h before
+          cp wqm_fixed.cpp $F; cp wqm_fixed.cmake core/libs/prx/libSceAgcDriver/tests/cmake/agc_driver_image_sample_offset_range_tests.cmake; git diff --stat -- core; b; h after
+          run timeout 600 taskset -c 0 ctest --test-dir build -R '^agc_driver_image_sample_offset_range' --timeout 240 > one.log 2>&1; echo "== one core"; grep -aE "Test +#|tests passed" one.log
           sed -i 's/ComponentOf(state, f32, lods, 2u, 1u), bias);/ComponentOf(state, f32, lods, 2u, 0u), bias);/' $E
           git diff --stat -- core; b; h "after, clamped level in the shift"
