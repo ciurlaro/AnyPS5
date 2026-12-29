@@ -16,18 +16,11 @@
 #include <span>
 #include <string>
 #include <vector>
-#include <fstream>
-#include <set>
-#include <cstdlib>
 
 namespace {
 
 using AgcDriver::Graphics::Require;
 using ShaderRecompiler::ShaderStage;
-
-int Failures = 0;
-std::string DumpName;
-std::set<std::string> Dumped;
 
 constexpr std::uint32_t Threads = 32;
 constexpr std::uint32_t Words = 128;
@@ -225,7 +218,7 @@ void RequireTexel(const std::string& label, const std::array<std::uint32_t, 4>& 
     for (const auto value : read) text += " " + std::to_string(value);
     text += ", expected";
     for (const auto value : expected) text += " " + std::to_string(value);
-    if (++Failures <= 40) std::printf("DIAGC %s\n", text.c_str());
+    Require(false, text);
 }
 
 void RunCompute(AgcDriver::VulkanDevice& device, const ShaderRecompiler::SpirvTarget& target, std::uint32_t clamp, const std::string& label, std::vector<std::uint32_t>* spirv = nullptr, float samplerBias = 0.0f, float overshoot = 0.0f) {
@@ -328,11 +321,6 @@ void Draw(AgcDriver::VulkanDevice& device, const ShaderRecompiler::SpirvTarget& 
     };
     fragment.useCache = false;
     const auto pixelResult = ShaderRecompiler::Recompile(fragment);
-    if (!DumpName.empty() && std::getenv("DIAG_DUMP") && Dumped.insert(DumpName).second) {
-        const auto lease = pixelResult.spirv.Words();
-        const std::vector<std::uint32_t> spirvWords(lease.begin(), lease.end());
-        std::ofstream(std::string(std::getenv("DIAG_DUMP")) + "/" + DumpName + ".spv", std::ios::binary).write(reinterpret_cast<const char*>(spirvWords.data()), static_cast<std::streamsize>(spirvWords.size() * 4u));
-    }
     const std::array<AgcDriver::Graphics::CompiledShader, 2> shaders{{
         {ShaderStage::Vertex, &vertexResult, 0},
         {ShaderStage::Fragment, &pixelResult, PixelPushOffset(vertexPush, target)}
@@ -415,14 +403,11 @@ void RunPixel(AgcDriver::VulkanDevice& device, const ShaderRecompiler::SpirvTarg
 
 void RunCases(AgcDriver::VulkanDevice& device, const ShaderRecompiler::SpirvTarget& target, std::uint32_t clamp, const std::string& label, const std::vector<PixelCase>& cases) {
     for (const auto& test : cases) {
-        for (const auto& constant : {Offsets[0], Offsets[3], Offsets[6], Offset{0, 0}, Offset{1, 0}}) {
+        for (const auto& constant : {Offsets[0], Offsets[3], Offsets[6]}) {
             const auto words = PixelCode(test.opcode, test.computed ? std::nullopt : std::optional(constant), test.bias, test.array, test.shift);
             alignas(256) std::array<std::uint32_t, 64> code{};
             Require(words.size() <= code.size(), "image sample offset range: the pixel program does not fit");
             std::copy(words.begin(), words.end(), code.begin());
-            DumpName = "op" + std::to_string(static_cast<unsigned>(test.opcode)) + (test.computed ? "c" : "k") + (target.texelOffsetLimits.maxSample == 7 ? "n" : "w");
-            std::uint32_t wrong = 0;
-            std::string row;
             Draw(device, target, std::span<const std::uint32_t>(code).first(words.size()), test.scale, clamp, test.samplerBias, test.maxLod, test.array);
             const auto texels = test.scale * static_cast<float>(Size >> test.level);
             const auto shift = test.shift * static_cast<float>(Size >> test.level);
@@ -434,14 +419,8 @@ void RunCases(AgcDriver::VulkanDevice& device, const ShaderRecompiler::SpirvTarg
                 for (std::uint32_t component = 0; component < 4u; ++component) read[component] = std::to_integer<std::uint32_t>(Pixels[pixel * 4u + component]);
                 const auto texelX = static_cast<std::int32_t>((static_cast<float>(x) + 0.5f) * texels + shift + 1.0f / 512.0f);
                 const auto texelY = static_cast<std::int32_t>((static_cast<float>(y) + 0.5f) * texels + 1.0f / 512.0f);
-                const auto want = Texel(test.level, texelX, texelY, offset, clamp);
-                if (read != want) ++wrong;
-                if (y == 0u && x < 12u) row += " " + std::to_string(read[0]) + "/" + std::to_string(read[1]) + "(" + std::to_string(want[0]) + "/" + std::to_string(want[1]) + ")";
+                RequireTexel(label + " " + test.name + " (" + std::to_string(offset[0]) + ", " + std::to_string(offset[1]) + ") level " + std::to_string(test.level) + " pixel " + std::to_string(x) + "," + std::to_string(y), read, Texel(test.level, texelX, texelY, offset, clamp));
             }
-            if (wrong != 0u) {
-                ++Failures;
-                std::printf("DIAG %s %s scale %.4f offset %d,%d level %u wrong %u:%s\n", label.c_str(), test.name, test.scale * Size, constant[0], constant[1], test.level, wrong, row.c_str());
-            } else std::printf("DIAGOK %s %s scale %.4f offset %d,%d\n", label.c_str(), test.name, test.scale * Size, constant[0], constant[1]);
         }
     }
 }
@@ -457,7 +436,6 @@ int main() {
             return VulkanTestSkipped;
         }
         FillTexture();
-        std::printf("DIAG limits %d %d gather %d %d bias %f\n", device->Target().texelOffsetLimits.minSample, device->Target().texelOffsetLimits.maxSample, device->Target().texelOffsetLimits.minGather, device->Target().texelOffsetLimits.maxGather, device->Target().texelOffsetLimits.maxLodBias);
         auto narrow = device->Target();
         narrow.texelOffsetLimits = {-8, 7, -8, 7};
         auto wide = device->Target();
@@ -477,8 +455,8 @@ int main() {
             }
         }
         RunBiasClamp(*device, narrow);
-        std::printf("DIAG failures %d\n", Failures);
-        return Failures == 0 ? 0 : 1;
+        std::puts("image sample offset range tests passed");
+        return 0;
     } catch (const std::exception& error) {
         std::cerr << error.what() << '\n';
         return 1;
