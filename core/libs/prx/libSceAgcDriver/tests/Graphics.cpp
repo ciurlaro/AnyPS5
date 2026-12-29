@@ -9379,6 +9379,48 @@ void dispatchMoveTests() {
         auto shaped = relocated;
         shaped.bindings[0].guestDescriptor.resize(4);
         refuses(shaped, 0, Refusal::Shape, "a dispatch with another binding shape was served");
+
+        const auto withEmpty = [&](std::array<std::uint32_t, 4> second) {
+            auto program = built;
+            std::copy(second.begin(), second.end(), program.bindings[0].guestDescriptor.begin() + 4);
+            return program;
+        };
+        const auto emptyBase = [&](const void* where) {
+            auto words = vsharp(where, 0);
+            return std::array<std::uint32_t, 4>{words[0], words[1], words[2], words[3]};
+        };
+        const auto builtEmpty = withEmpty(emptyBase(guestMovedFirst.data()));
+        const CompiledShader builtEmptyShader{ShaderRecompiler::ShaderStage::Compute, &builtEmpty, 0};
+        context.emptyBuffer = reinterpret_cast<VkBuffer>(std::uintptr_t{0x1000});
+        ShaderResources emptyResources(context, builtEmptyShader);
+        auto movedEmpty = withEmpty(emptyBase(guestMovedSecond.data()));
+        const CompiledShader movedEmptyShader{ShaderRecompiler::ShaderStage::Compute, &movedEmpty, 0};
+        Require(ShaderResources::ContentKey(builtEmptyShader, false, true) == ShaderResources::ContentKey(movedEmptyShader, false, true), "moving the base of an empty buffer changed the movable content key");
+        Require(ShaderResources::ContentKey(builtEmptyShader, false, false) != ShaderResources::ContentKey(movedEmptyShader, false, false), "the fixed content key ignored a moved empty buffer");
+        ShaderResources::MoveProof emptyProof;
+        const auto sameEmpty = emptyResources.MovedDispatchBuffers(movedEmptyShader, &recorder, 0, emptyProof);
+        Require(sameEmpty.has_value() && sameEmpty->empty() && emptyProof.refusal == Refusal::None, "an empty buffer with another base was not an exact hit");
+        auto zeroBase = withEmpty(emptyBase(guestMovedSecond.data()));
+        zeroBase.bindings[0].guestDescriptor[4] = 0;
+        zeroBase.bindings[0].guestDescriptor[5] = 0;
+        zeroBase.bindings[0].guestDescriptor[6] = 16;
+        const CompiledShader zeroBaseShader{ShaderRecompiler::ShaderStage::Compute, &zeroBase, 0};
+        Require(ShaderResources::ContentKey(builtEmptyShader, false, true) == ShaderResources::ContentKey(zeroBaseShader, false, true), "an empty buffer with a zero base and another size changed the movable content key");
+        emptyProof = {};
+        const auto sameZeroBase = emptyResources.MovedDispatchBuffers(zeroBaseShader, &recorder, 0, emptyProof);
+        Require(sameZeroBase.has_value() && sameZeroBase->empty() && emptyProof.refusal == Refusal::None, "an empty buffer with a zero base and another size was not an exact hit");
+        auto filled = withEmpty(emptyBase(guestMovedFirst.data()));
+        const auto realWords = vsharp(guestMovedSecond.data(), 24);
+        std::copy(realWords.begin(), realWords.end(), filled.bindings[0].guestDescriptor.begin() + 4);
+        const CompiledShader filledShader{ShaderRecompiler::ShaderStage::Compute, &filled, 0};
+        Require(ShaderResources::ContentKey(builtEmptyShader, false, true) != ShaderResources::ContentKey(filledShader, false, true), "a filled buffer matched the movable content key of an empty one");
+        ShaderResources::MoveProof refusedEmpty;
+        const auto missing = emptyResources.MovedDispatchBuffers(filledShader, &recorder, 0, refusedEmpty);
+        Require(!missing.has_value() && refusedEmpty.refusal == Refusal::NotGuest, "an empty buffer template accepted a filled buffer");
+        ShaderResources filledResources(context, filledShader);
+        refusedEmpty = {};
+        const auto dropped = filledResources.MovedDispatchBuffers(builtEmptyShader, &recorder, 0, refusedEmpty);
+        Require(!dropped.has_value() && refusedEmpty.refusal == Refusal::Written, "a filled buffer template accepted an emptied buffer");
         recorder.Sync();
     }
     {
@@ -9615,6 +9657,35 @@ void resourceTests() {
         return descriptor;
     };
     expectSingleAccepted(changed([&](auto& binding) { binding.guestDescriptor = stridedBefore(8); binding.bufferWritten = {false}; }), "a read-only strided V# whose last record runs 8 bytes into the render target");
+    const auto swizzledBefore = [&] {
+        auto descriptor = vsharp(reinterpret_cast<const void*>(state.color.address - 64u), 4u);
+        descriptor[1] |= (16u << 16u) | 0x80000000u;
+        descriptor[3] = (descriptor[3] & ~(3u << 28u)) | (3u << 21u);
+        return descriptor;
+    };
+    expectSingleAccepted(changed([&](auto& binding) { binding.guestDescriptor = swizzledBefore(); binding.bufferWritten = {false}; }), "a read-only swizzled V# whose records end at the render target");
+    {
+        mock = MockVulkan{};
+        auto color = state.color;
+        color.address += 0x10000000u;
+        ShaderRecompiler::RecompileResult vertex;
+        ShaderRecompiler::RecompileResult fragment;
+        vertex.bindings.push_back(changed([&](auto& binding) { binding.guestDescriptor = swizzledBefore(); binding.bufferWritten = {true}; }));
+        const AgcDriver::Graphics::ShaderResources resources(mockContext(), vertex, fragment, color, state.color.address, 64u);
+    }
+    Require(mock.live == 0, "a written swizzled V# whose records end at the index buffer leaked Vulkan objects");
+    {
+        mock = MockVulkan{};
+        auto color = state.color;
+        color.address += 0x10000000u;
+        auto rangeContext = mockContext();
+        rangeContext.limits.maxStorageBufferRange = 64u;
+        ShaderRecompiler::RecompileResult vertex;
+        ShaderRecompiler::RecompileResult fragment;
+        vertex.bindings.push_back(changed([&](auto& binding) { binding.guestDescriptor = swizzledBefore(); binding.bufferWritten = {false}; }));
+        const AgcDriver::Graphics::ShaderResources resources(rangeContext, vertex, fragment, color, 0, 0);
+    }
+    Require(mock.live == 0, "a swizzled V# whose extended tail exceeds maxStorageBufferRange leaked Vulkan objects");
     expectSingleFailure(changed([&](auto& binding) { binding.guestDescriptor = stridedBefore(8); binding.bufferWritten = {true}; }), "aliases the render target");
     expectSingleFailure(changed([&](auto& binding) { binding.guestDescriptor = stridedBefore(60); }), "aliases the render target");
     expectSingleFailure(changed([&](auto& binding) { binding.guestDescriptor = stridedBefore(60); binding.bufferWritten = {false}; binding.bufferReadBound = {64}; }), "aliases the render target");
