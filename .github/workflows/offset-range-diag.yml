@@ -80,6 +80,8 @@ jobs:
           git apply fix.patch; git diff --stat -- core; b; c after env; python3 tools/check_skips.py build/ctest.xml; echo "check_skips exit $?"
           python3 tools/check_test_registration.py --help > /dev/null 2>&1; grep -n "check_test_registration" .github/workflows/build.yml | head -2
           c "after, one core" taskset -c 0
+          X=$(find build -type f -name agc_driver_address_draw_space_reuse_tests | head -1)
+          for m in watch unwatch probe; do echo "== case alone, $m"; run env ANYPS5_NO_SHADER_CACHE=1 APS5_WRITE_WATCH_IMPORTS=$m $X --case draw-sets-reused > o.log 2>&1; echo "exit $?"; grep -aE "AGC graphics:|not tested|tests passed" o.log; done
           grep -a "not tested" build/Testing/Temporary/LastTest.log | sort | uniq -c
           python3 - <<'P'
           D='core/libs/prx/libSceAgcDriver/Graphics/src/'

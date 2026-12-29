@@ -24,20 +24,29 @@ index 890571e5f10..2f4503918d8 100644
      add_test(NAME agc_driver_depth_plane_epoch_exit COMMAND agc_driver_depth_plane_sampling_tests --epoch-exit)
      set_tests_properties(agc_driver_depth_plane_epoch_exit PROPERTIES SKIP_RETURN_CODE 77 TIMEOUT 60)
 diff --git a/core/libs/prx/libSceAgcDriver/tests/execution/AddressDrawSpaceReuse.cpp b/core/libs/prx/libSceAgcDriver/tests/execution/AddressDrawSpaceReuse.cpp
-index b6b9927779a..0733e2c8c78 100644
+index b6b9927779a..7b624ef0d18 100644
 --- a/core/libs/prx/libSceAgcDriver/tests/execution/AddressDrawSpaceReuse.cpp
 +++ b/core/libs/prx/libSceAgcDriver/tests/execution/AddressDrawSpaceReuse.cpp
-@@ -724,7 +724,8 @@ void DrawSetsReused(Scene& scene) {
+@@ -705,6 +705,8 @@ void FaultPerUse(Scene& scene) {
+     scene.Point(good);
+ }
+ 
++bool drawSetsUnwatched = false;
++
+ void DrawSetsReused(Scene& scene) {
+     constexpr std::size_t Slot = PointerSlots + 2048;
+     constexpr std::size_t PerBatch = 3;
+@@ -724,7 +726,8 @@ void DrawSetsReused(Scene& scene) {
      batch();
      batch();
      const auto writes = AgcDriver::Graphics::ShaderResources::DrawSetWrites() - before;
 -    Require(writes == 0, "address draw space reuse: repeated batches of concurrent draws sharing one cached build wrote " + std::to_string(writes) + " draw descriptor sets, expected none");
-+    if (!AgcDriver::GuestMemory::Watched(scene.vertices.Address(), BlockBytes)) std::puts("host imports are compared, not watched: draw descriptor set reuse not tested");
-+    else Require(writes == 0, "address draw space reuse: repeated batches of concurrent draws sharing one cached build wrote " + std::to_string(writes) + " draw descriptor sets, expected none");
++    drawSetsUnwatched = !AgcDriver::GuestMemory::Watched(scene.vertices.Address(), BlockBytes);
++    Require(drawSetsUnwatched || writes == 0, "address draw space reuse: repeated batches of concurrent draws sharing one cached build wrote " + std::to_string(writes) + " draw descriptor sets, expected none");
      Require(scene.Color() == 165, "address draw space reuse: the reused draw-set draws did not read the guest constant");
  }
  
-@@ -1497,6 +1498,10 @@ int main(int argc, char** argv) {
+@@ -1497,6 +1500,10 @@ int main(int argc, char** argv) {
                          }
                          if (!only.empty() && !HostImportsKeepWriteWatch(context)) return VulkanTestSkipped;
                      }
@@ -48,3 +57,16 @@ index b6b9927779a..0733e2c8c78 100644
                      entry.run(scene);
                      ran = true;
                  }
+@@ -1506,6 +1513,12 @@ int main(int argc, char** argv) {
+                     scene.Wait();
+                     return VulkanTestSkipped;
+                 }
++                if (drawSetsUnwatched && !only.empty()) {
++                    std::puts("skipped, host imports are compared, not watched: draw descriptor set reuse not tested");
++                    scene.Wait();
++                    return VulkanTestSkipped;
++                }
++                if (drawSetsUnwatched) std::puts("host imports are compared, not watched: draw descriptor set reuse not tested");
+                 if (shadowCasesUnwatched) std::puts("address draw space reuse: shadow-publish and shadow-cpu-overwrite not run, the constant's host import is compared, not write-watched");
+             }
+             if (mode == "--verify") {
