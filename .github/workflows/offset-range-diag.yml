@@ -74,17 +74,18 @@ jobs:
           set +e
           useradd -m runner-user; chown -R runner-user .
           run() { timeout 300 runuser -u runner-user -- env HOME=/home/runner-user CI=true ANYPS5_REQUIRE_VULKAN=1 GALLIUM_OVERRIDE_CPU_CAPS=avx ANYPS5_NO_SHADER_CACHE=1 "$@"; }
-          A=$(find build -type f -name agc_driver_address_draw_space_reuse_tests | head -1); P=$(find build -type f -name agc_driver_depth_plane_sampling_tests | head -1); echo "$A $P"
-          h() { echo "== $1"; shift; run "$@" > o.log 2>&1; echo "exit $?"; grep -aE "AGC graphics:|address draw space reuse|tests passed|skipped|^DIAG|write-watch" o.log | cut -c1-900 | tail -${N:-14}; }
-          all() {
-            h "$1 A default" $A; h "$1 A default watch" APS5_WRITE_WATCH_IMPORTS=watch $A
-            h "$1 A case" $A --case draw-sets-reused; h "$1 A case watch" APS5_WRITE_WATCH_IMPORTS=watch $A --case draw-sets-reused; h "$1 A case unwatch" APS5_WRITE_WATCH_IMPORTS=unwatch $A --case draw-sets-reused
-            h "$1 A transitions" APS5_DRAW_TRANSITIONS=1 $A --transitions
-            h "$1 A verify watch" APS5_VERIFY_ADDRESS_DRAW_REUSE=1 APS5_WRITE_WATCH_IMPORTS=watch $A --verify
-            h "$1 A no rebase watch" APS5_NO_SPACE_REBASE=1 APS5_WRITE_WATCH_IMPORTS=watch $A
-            h "$1 P" $P --tracked-units; h "$1 P watch" APS5_WRITE_WATCH_IMPORTS=watch $P --tracked-units; h "$1 P whole watch" APS5_NO_DEPTH_UNIT_READ=1 APS5_WRITE_WATCH_IMPORTS=watch $P --tracked-units
-            h "$1 P unimported" APS5_NO_HOST_IMPORT=1 $P --tracked-units; h "$1 P whole unimported" APS5_NO_DEPTH_UNIT_READ=1 APS5_NO_HOST_IMPORT=1 $P --tracked-units
-          }
-          all plain
-          python3 diag_patch.py && cmake --build build --parallel 4 --target agc_driver_address_draw_space_reuse_tests agc_driver_depth_plane_sampling_tests > b2.log 2>&1 || tail -30 b2.log; chown -R runner-user .
-          export DIAG_SETS=1; N=26; all diag
+          b() { cmake --build build --parallel 4 --target agc_driver_address_draw_space_reuse_tests agc_driver_depth_plane_sampling_tests > b2.log 2>&1 || tail -30 b2.log; chown -R runner-user .; }
+          c() { echo "== $1"; shift; run "$@" ctest --test-dir build -R '^agc_driver_(address_draw_space_reuse|depth_plane_tracked_units)' --output-on-failure --timeout 120 --no-tests=error --output-junit ctest.xml > o.log 2>&1; echo "ctest exit $?"; grep -aE "Test +#|tests passed|AGC graphics:|not tested" o.log | cut -c1-300; }
+          c before env
+          git apply fix.patch; git diff --stat -- core; b; c after env; python3 tools/check_skips.py build/ctest.xml; echo "check_skips exit $?"
+          python3 tools/check_test_registration.py --help > /dev/null 2>&1; grep -n "check_test_registration" .github/workflows/build.yml | head -2
+          c "after, one core" taskset -c 0
+          grep -a "not tested" build/Testing/Temporary/LastTest.log | sort | uniq -c
+          python3 - <<'P'
+          D='core/libs/prx/libSceAgcDriver/Graphics/src/'
+          def e(p,a,b):
+              s=open(D+p).read(); assert s.count(a)==1; open(D+p,'w').write(s.replace(a,b))
+          e('ShaderResources.cpp','    if (cacheValid && SameDrawSnapshots(result->snapshots, **target)) {','    if (false && cacheValid && SameDrawSnapshots(result->snapshots, **target)) {')
+          e('DepthSurface.cpp','            if (RuntimeSwitches::Set(RuntimeSwitch::NoDepthUnitRead)) {','            if (true) {')
+          P
+          git diff --stat -- core; b; c "after, both optimizations switched off in the driver" env

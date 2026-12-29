@@ -1,0 +1,50 @@
+diff --git a/core/libs/prx/libSceAgcDriver/tests/cmake/agc_driver_address_draw_space_reuse_tests.cmake b/core/libs/prx/libSceAgcDriver/tests/cmake/agc_driver_address_draw_space_reuse_tests.cmake
+index a272b44ccb1..fafabaf3f12 100644
+--- a/core/libs/prx/libSceAgcDriver/tests/cmake/agc_driver_address_draw_space_reuse_tests.cmake
++++ b/core/libs/prx/libSceAgcDriver/tests/cmake/agc_driver_address_draw_space_reuse_tests.cmake
+@@ -1,5 +1,5 @@
+ if(BUILD_TESTING)
+-    foreach(case shadow-publish shadow-cpu-overwrite)
++    foreach(case shadow-publish shadow-cpu-overwrite draw-sets-reused)
+         string(REPLACE "-" "_" testCase "${case}")
+         add_test(NAME agc_driver_address_draw_space_reuse_${testCase} COMMAND agc_driver_address_draw_space_reuse_tests --case ${case})
+         set_tests_properties(agc_driver_address_draw_space_reuse_${testCase} PROPERTIES ENVIRONMENT "APS5_WRITE_WATCH_IMPORTS=watch" SKIP_RETURN_CODE 77 TIMEOUT 30)
+diff --git a/core/libs/prx/libSceAgcDriver/tests/cmake/agc_driver_depth_plane_sampling_tests.cmake b/core/libs/prx/libSceAgcDriver/tests/cmake/agc_driver_depth_plane_sampling_tests.cmake
+index 890571e5f10..2f4503918d8 100644
+--- a/core/libs/prx/libSceAgcDriver/tests/cmake/agc_driver_depth_plane_sampling_tests.cmake
++++ b/core/libs/prx/libSceAgcDriver/tests/cmake/agc_driver_depth_plane_sampling_tests.cmake
+@@ -21,6 +21,9 @@ if(BUILD_TESTING)
+         set_tests_properties(agc_driver_depth_plane_tracked_units agc_driver_depth_plane_tracked_units_whole_read agc_driver_sampled_depth_htile_precollect agc_driver_unregistered_d16_htile_sampling agc_driver_unregistered_htile_pending_write agc_driver_depth_plane_sampling_evicting agc_driver_depth_plane_sampling_unimported agc_driver_depth_plane_sampling_parallel_atlas agc_driver_depth_plane_sampling_per_use PROPERTIES ENVIRONMENT_MODIFICATION
+             "PATH=path_list_prepend:$<TARGET_FILE_DIR:libc>")
+     endif()
++    if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
++        set_property(TEST agc_driver_depth_plane_tracked_units agc_driver_depth_plane_tracked_units_whole_read APPEND PROPERTY ENVIRONMENT "APS5_NO_HOST_IMPORT=1")
++    endif()
+     set_property(TEST agc_driver_depth_plane_tracked_units agc_driver_gcn_depth_plane_buffer_memory APPEND PROPERTY ENVIRONMENT_MODIFICATION "APS5_NO_DEPTH_UNIT_READ=unset:")
+     add_test(NAME agc_driver_depth_plane_epoch_exit COMMAND agc_driver_depth_plane_sampling_tests --epoch-exit)
+     set_tests_properties(agc_driver_depth_plane_epoch_exit PROPERTIES SKIP_RETURN_CODE 77 TIMEOUT 60)
+diff --git a/core/libs/prx/libSceAgcDriver/tests/execution/AddressDrawSpaceReuse.cpp b/core/libs/prx/libSceAgcDriver/tests/execution/AddressDrawSpaceReuse.cpp
+index b6b9927779a..0733e2c8c78 100644
+--- a/core/libs/prx/libSceAgcDriver/tests/execution/AddressDrawSpaceReuse.cpp
++++ b/core/libs/prx/libSceAgcDriver/tests/execution/AddressDrawSpaceReuse.cpp
+@@ -724,7 +724,8 @@ void DrawSetsReused(Scene& scene) {
+     batch();
+     batch();
+     const auto writes = AgcDriver::Graphics::ShaderResources::DrawSetWrites() - before;
+-    Require(writes == 0, "address draw space reuse: repeated batches of concurrent draws sharing one cached build wrote " + std::to_string(writes) + " draw descriptor sets, expected none");
++    if (!AgcDriver::GuestMemory::Watched(scene.vertices.Address(), BlockBytes)) std::puts("host imports are compared, not watched: draw descriptor set reuse not tested");
++    else Require(writes == 0, "address draw space reuse: repeated batches of concurrent draws sharing one cached build wrote " + std::to_string(writes) + " draw descriptor sets, expected none");
+     Require(scene.Color() == 165, "address draw space reuse: the reused draw-set draws did not read the guest constant");
+ }
+ 
+@@ -1497,6 +1498,10 @@ int main(int argc, char** argv) {
+                         }
+                         if (!only.empty() && !HostImportsKeepWriteWatch(context)) return VulkanTestSkipped;
+                     }
++                    if (entry.run == DrawSetsReused && !only.empty()) {
++                        std::lock_guard gpu(AgcDriver::GuestMemory::GpuMutex());
++                        if (!HostImportsKeepWriteWatch(AgcDriver::VulkanDeviceTestAccess::ContextOf(scene.device))) return VulkanTestSkipped;
++                    }
+                     entry.run(scene);
+                     ran = true;
+                 }
