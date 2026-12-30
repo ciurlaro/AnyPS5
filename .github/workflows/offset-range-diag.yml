@@ -78,12 +78,20 @@ jobs:
           cat > one.sh <<'Q'
           #!/bin/bash
           timeout 60 "$1" > "$2/$3.log" 2>&1; c=$?
-          [ $c = 0 ] && [ $3 != 1 ] && rm "$2/$3.log" || echo "$3 exit $c"
+          [ $c = 0 ] && rm "$2/$3.log" || echo "$3 exit $c"
           Q
           chmod a+rx one.sh
-          r() { n=$1; j=$2; k=$3; mkdir -p out/$n; chown runner-user out/$n; s=$SECONDS
-            seq $k | runuser -u runner-user -- env HOME=/home/runner-user CI=true ANYPS5_REQUIRE_VULKAN=1 GALLIUM_OVERRIDE_CPU_CAPS=avx ANYPS5_NO_SHADER_CACHE=1 APS5_WRITE_WATCH_IMPORTS=watch xargs -P $j -I{} $W/one.sh $X $W/out/$n {} > out/$n.txt
-            echo "== $n: $k runs, $j at once, $((SECONDS-s)) s"; awk '{print $2,$3}' out/$n.txt | sort | uniq -c
-            for f in out/$n/1.log $(find out/$n -name '*.log' ! -name 1.log | head -5); do echo "-- $f"; grep -aE "DIAG|AGC graphics:" $f; done; }
-          r alone 1 400
-          r four 4 600
+          r() { n=$1; j=$2; k=$3; shift 3; mkdir -p out/$n; chown runner-user out/$n; s=$SECONDS
+            seq $k | runuser -u runner-user -- env HOME=/home/runner-user CI=true ANYPS5_REQUIRE_VULKAN=1 GALLIUM_OVERRIDE_CPU_CAPS=avx ANYPS5_NO_SHADER_CACHE=1 APS5_WRITE_WATCH_IMPORTS=watch "$@" xargs -P $j -I{} $W/one.sh $X $W/out/$n {} > out/$n.txt
+            echo "== $n: $k runs, $j at once, $(wc -l < out/$n.txt) not passed, $((SECONDS-s)) s"; awk '{print $2,$3}' out/$n.txt | sort | uniq -c
+            cat out/$n/*.log 2>/dev/null | grep -aE "AGC graphics:|skipped," | sort | uniq -c | sort -rn | head -5; }
+          b() { cmake --build build --parallel 4 --target agc_driver_bda_shadow_overlay_tests > b2.log 2>&1 || tail -30 b2.log; }
+          D=core/libs/prx/libSceAgcDriver/Execution/src/Driver/Draw/DrawPipeline.cpp
+          slow() { python3 -c "p='$D'; s=open(p).read(); a='        if (emptied && this == &Queue0()) Driver::Get().WakeDormantQueue0();'; assert s.count(a)==1; open(p,'w').write(s.replace(a,'        if (emptied) std::this_thread::sleep_for(std::chrono::milliseconds(200));'+chr(10)+a))"; }
+          r before-four 4 600
+          slow; b; r before-late-thread 4 40
+          git checkout -- $D; git apply fix.patch; git diff --stat -- core; b
+          r after-four 4 2000; r after-alone 1 50; r after-one-core 4 80 taskset -c 0
+          slow; b; r after-late-thread 4 40
+          git checkout -- $D; b; chown -R runner-user build
+          runuser -u runner-user -- env HOME=/home/runner-user CI=true ANYPS5_REQUIRE_VULKAN=1 GALLIUM_OVERRIDE_CPU_CAPS=avx ctest --test-dir build -R '^agc_driver_bda_shadow_overlay$' --no-tests=error --output-junit ctest.xml | tail -6; python3 tools/check_skips.py build/ctest.xml
