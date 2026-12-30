@@ -78,14 +78,12 @@ jobs:
           cat > one.sh <<'Q'
           #!/bin/bash
           timeout 60 "$1" > "$2/$3.log" 2>&1; c=$?
-          [ $c = 0 ] && rm "$2/$3.log" || echo "$3 exit $c"
+          [ $c = 0 ] && [ $3 != 1 ] && rm "$2/$3.log" || echo "$3 exit $c"
           Q
           chmod a+rx one.sh
           r() { n=$1; j=$2; k=$3; mkdir -p out/$n; chown runner-user out/$n; s=$SECONDS
             seq $k | runuser -u runner-user -- env HOME=/home/runner-user CI=true ANYPS5_REQUIRE_VULKAN=1 GALLIUM_OVERRIDE_CPU_CAPS=avx ANYPS5_NO_SHADER_CACHE=1 APS5_WRITE_WATCH_IMPORTS=watch xargs -P $j -I{} $W/one.sh $X $W/out/$n {} > out/$n.txt
-            echo "== $n: $k runs, $j at once, $(wc -l < out/$n.txt) not passed, $((SECONDS-s)) s"; sort -k2 out/$n.txt | awk '{print $2,$3}' | uniq -c
-            for f in $(find out/$n -name '*.log' | head -3); do echo "-- $f"; tail -25 $f | cut -c1-400; done
-            cat out/$n/*.log 2>/dev/null | grep -aE "BDA shadow overlay|skipped," | sort | uniq -c | sort -rn | head; }
-          r alone 1 150
+            echo "== $n: $k runs, $j at once, $((SECONDS-s)) s"; awk '{print $2,$3}' out/$n.txt | sort | uniq -c
+            for f in out/$n/1.log $(find out/$n -name '*.log' ! -name 1.log | head -5); do echo "-- $f"; grep -aE "DIAG|AGC graphics:" $f; done; }
+          r alone 1 400
           r four 4 600
-          r sixteen 16 800

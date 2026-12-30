@@ -610,8 +610,22 @@ int main() {
                     return found->deviceAddress + (address - found->begin);
                 };
                 const auto imported = [&](std::uint64_t address) { return import->address + (address - import->base); };
+                const auto show = [&](const char* name, const Table& t) {
+                    const auto c = AddressSpaceCounters();
+                    std::string text = std::string("DIAG ") + name + " serial " + std::to_string(t.serial) + " generation " + std::to_string(GuestAllocations::GuestAllocationsGeneration_nid_postfix()) + " hits " + std::to_string(c.hits) + " gen " + std::to_string(c.rebuiltGeneration) + " epoch " + std::to_string(c.rebuiltEpoch) + " waiter " + std::to_string(c.rebuiltWaiterDrop) + " growth " + std::to_string(c.rebuiltGrowth) + " first " + std::to_string(c.rebuiltFirst) + " patched " + std::to_string(c.patchedEpoch) + "\n";
+                    char line[160];
+                    for (const auto& range : t.ranges) {
+                        std::snprintf(line, sizeof(line), "DIAG   %llx-%llx dev %llx perm %x written %x\n", static_cast<unsigned long long>(range.begin), static_cast<unsigned long long>(range.end), static_cast<unsigned long long>(range.deviceAddress), static_cast<unsigned>(range.permissions), static_cast<unsigned>(range.written));
+                        text += line;
+                    }
+                    std::snprintf(line, sizeof(line), "DIAG   guest %llx output %llx import %llx dev %llx slab %llx\n", static_cast<unsigned long long>(guest.Address()), static_cast<unsigned long long>(reinterpret_cast<std::uintptr_t>(output.Data())), static_cast<unsigned long long>(import->base), static_cast<unsigned long long>(import->address), static_cast<unsigned long long>(cachedFirst.front().deviceAddress));
+                    text += line;
+                    std::fputs(text.c_str(), stderr);
+                };
                 const auto first = table(0);
+                show("first", first);
                 const auto repeated = table(0);
+                show("repeated", repeated);
                 Require(first.serial == repeated.serial && sameTable(first.ranges, repeated.ranges), "BDA shadow overlay table: two builds with the same overlays and regions do not share their BDA table");
                 Require(deviceAddressOf(first, unit5Begin) == cachedFirst.front().deviceAddress && deviceAddressOf(first, unit6Begin) == cachedFirst.front().deviceAddress + Unit, "BDA shadow overlay table: the BDA table does not send shadowed units to their slab");
                 const auto written = table(guest.Address() + 7 * Unit);
@@ -635,12 +649,14 @@ int main() {
                 ShadowFillRange(context, *import, unit5Begin, Unit, ShadowUnit1);
                 ShadowFillRange(context, *import, unit6Begin, Unit, ShadowUnit2);
                 const auto replaced = table(0);
+                show("replaced", replaced);
                 const auto sameEndpoints = std::ranges::equal(first.ranges, replaced.ranges, [](const Range& a, const Range& b) { return a.begin == b.begin && a.end == b.end; });
                 std::vector<ShadowBdaOverlay> current;
                 {
                     std::lock_guard gpu(AgcDriver::GuestMemory::GpuMutex());
                     current = CollectShadowBdaOverlays(context.device, guest.Address(), guest.Bytes(), true);
                 }
+                for (const auto& o : current) std::fprintf(stderr, "DIAG current %llx-%llx dev %llx\n", static_cast<unsigned long long>(o.begin), static_cast<unsigned long long>(o.end), static_cast<unsigned long long>(o.deviceAddress));
                 Require(current.size() == 1 && current.front().begin == unit5Begin && current.front().end == unit6Begin + Unit && current.front().deviceAddress != cachedFirst.front().deviceAddress, "BDA shadow overlay table: the units were not shadowed again in another slab");
                 Require(replaced.serial != first.serial, "BDA shadow overlay table: a build whose shadows moved to another slab took the BDA table of the earlier slab");
                 Require(sameEndpoints && deviceAddressOf(replaced, unit5Begin) == current.front().deviceAddress && deviceAddressOf(replaced, unit6Begin) == current.front().deviceAddress + Unit, "BDA shadow overlay table: the BDA table does not follow the shadows to their new slab");
