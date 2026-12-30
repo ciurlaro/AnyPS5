@@ -85,6 +85,7 @@ jobs:
           run python3 tools/check_skips.py build/ctest.xml || echo "SKIPS exit $?"
           if [ $ok = 0 ]; then
             echo "== FAILED first"; sed -n '/The following tests FAILED/,$p' ctest.log
+            echo "== FIRST OUTPUT"; python3 -c "import xml.etree.ElementTree as E; [print('--', t.get('name'), t.get('time'), chr(10), (t.findtext('system-out') or '')[-3000:]) for t in E.parse('build/ctest.xml').iter('testcase') if t.find('failure') is not None]"
             run ctest --test-dir build --rerun-failed --output-on-failure --timeout 240 --output-log again.log > /dev/null 2>&1 || true
             grep -v "^/\?__w/.*/build/tests/" again.log > short.log || true
             echo "== FAILED again alone"; sed -n '/The following tests FAILED/,$p' again.log
