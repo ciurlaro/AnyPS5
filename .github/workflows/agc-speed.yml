@@ -1,0 +1,85 @@
+name: AGC speed
+on:
+  push:
+    branches: [ci/agc-speed]
+permissions:
+  contents: read
+jobs:
+  part:
+    if: github.repository == 'ciurlaro/AnyPS5'
+    runs-on: ubuntu-24.04
+    container:
+      image: ubuntu:24.04
+      options: --init --privileged --shm-size=4g
+    timeout-minutes: 340
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - run: |
+          apt-get update -qq
+          DEBIAN_FRONTEND=noninteractive apt-get install -y -qq sudo locales xz-utils file git ca-certificates curl python3 cmake ninja-build gcc g++ binutils pkg-config nodejs libx11-dev libxext-dev libxrandr-dev libasound2-dev libudev-dev libpulse-dev libvulkan1 vulkan-tools time tzdata unzip > /dev/null
+          dpkg-query -W cmake gcc; localedef -i en_US -f ISO-8859-1 en_US.ISO-8859-1
+          nproc; free -m; df -h .
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+          fetch-depth: 50
+      - run: |
+          git config --global --add safe.directory '*'
+          git submodule update --init --recursive --depth 1 --jobs 8
+      - name: Build and verify lavapipe
+        run: |
+          s=$SECONDS; bash tools/ci_lavapipe.sh --build > lavapipe.log 2>&1 || { tail -60 lavapipe.log; exit 1; }
+          grep -E "driverVersion|driverName|deviceName" lavapipe.log; echo "lavapipe $((SECONDS-s)) s"
+          chmod -R a+rX "$RUNNER_TEMP/lavapipe"; chmod a+x "$RUNNER_TEMP" "$(dirname "$RUNNER_TEMP")"
+          runuser -u nobody -- test -r "$RUNNER_TEMP/lavapipe/share/vulkan/icd.d/lvp_icd.x86_64.json"
+      - name: Install the wild linker
+        shell: bash
+        env:
+          WILD_VERSION: 0.10.0
+          WILD_SHA256: 641265506a7c06cfb03181b8916ab663ec8407855db6d4db7f8450667d105283
+        run: |
+          tools=$RUNNER_TOOL_CACHE/wild
+          mkdir -p "$tools" 2>/dev/null && test -w "$tools" || { tools=$RUNNER_TEMP/wild; mkdir -p "$tools"; }
+          dir=$tools/$WILD_VERSION
+          tmp=
+          probe=$(mktemp -d "$RUNNER_TEMP/wild-probe.XXXXXX")
+          trap 'rm -rf "$tmp" "$probe"' EXIT
+          if [ ! -x "$dir/bin/ld" ]; then
+            tmp=$(mktemp -d "$tools/.wild.XXXXXX")
+            name=wild-linker-$WILD_VERSION-x86_64-unknown-linux-gnu
+            curl -fsSL --retry 3 -o "$tmp/$name.tar.gz" "https://github.com/davidlattimore/wild/releases/download/$WILD_VERSION/$name.tar.gz"
+            echo "$WILD_SHA256  $tmp/$name.tar.gz" | sha256sum -c -
+            tar -xzf "$tmp/$name.tar.gz" -C "$tmp"
+            mkdir -p "$tmp/out/bin"
+            mv "$tmp/$name/wild" "$tmp/out/bin/wild"
+            ln -s wild "$tmp/out/bin/ld"
+            mv -T "$tmp/out" "$dir" 2>/dev/null || test -x "$dir/bin/ld"
+          fi
+          echo 'int main(void) { return 0; }' > "$probe/main.c"
+          gcc "-B$dir/bin" "$probe/main.c" -o "$probe/main"
+          readelf -p .comment "$probe/main" | grep -F "Linker: Wild $WILD_VERSION"
+          echo "LINKER_FLAGS=-B$dir/bin" >> "$GITHUB_ENV"
+      - name: Build both versions
+        run: |
+          T='^(agc_driver_image_converted_planes|agc_driver_image_table_packed_by|agc_driver_buffer_descriptor_differential|agc_driver_image_table|agc_driver_alpha_to_coverage_sample_mask_export|agc_driver_buffer_descriptor_differential_frozen_buffer_words)$'
+          echo "T=$T" >> "$GITHUB_ENV"
+          for v in old:027070b62362feac65051fb3315ffb6e118542c9 new:fce45f8744acc2d682a08c98271e041d7212c5f3; do
+            n=${v%%:*}; c=${v#*:}; git fetch -q --depth 1 origin $c; git worktree add -q $PWD/../$n $c; (cd ../$n; git log -1 --format='%h %s'
+            git submodule update --init --recursive --depth 1 --jobs 8 > sub.log 2>&1 || { tail sub.log; exit 1; }
+            s=$SECONDS; cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release -DBUILD_TESTING=ON -DCMAKE_C_COMPILER=gcc -DCMAKE_CXX_COMPILER=g++ -DANYPS5_ENABLE_SPIRV_TOOLS=ON "-DCMAKE_EXE_LINKER_FLAGS=$LINKER_FLAGS" "-DCMAKE_SHARED_LINKER_FLAGS=$LINKER_FLAGS" "-DCMAKE_MODULE_LINKER_FLAGS=$LINKER_FLAGS" > configure.log 2>&1 || { tail -40 configure.log; exit 1; }
+            ctest --test-dir build -N -V -R "$T" | grep -aoE 'agc_driver_[a-z_]+_tests' | sort -u > targets; tr '\n' ' ' < targets; echo
+            cmake --build build --parallel 4 --target $(cat targets) > b.log 2>&1 || { grep -E 'error|FAILED' b.log | head -30; exit 1; }
+            echo "$n built in $((SECONDS-s)) s"; df -h . | tail -1) || exit 1
+          done
+      - name: Compare
+        run: |
+          set +e
+          lscpu | grep 'Model name'; useradd -m runner-user; W=$(cd ..; pwd); chown -R runner-user $W/old $W/new
+          run() { v=$1; h=$2; j=$3; mkdir -p $h; chown runner-user $h
+            /usr/bin/time -f "%U user %S sys %e wall" -o t.txt runuser -u runner-user -- env HOME=$h CI=true ANYPS5_REQUIRE_VULKAN=1 GALLIUM_OVERRIDE_CPU_CAPS=avx ctest --test-dir $W/$v/build -R "$T" --parallel $j --timeout 240 --no-tests=error > o.log 2>&1
+            echo "== $v $4: exit $? $(cat t.txt | tail -1)"; grep -aE 'Test +#' o.log | sed -E 's/.*Test +#[0-9]+: //; s/ \.\.\.*/ /' | awk '{printf "%s %s %s; ", $1, $2, $(NF-1)}'; echo; }
+          for i in 1 2 3; do run old /tmp/c-old-$i 1 "cold $i"; run new /tmp/c-new-$i 1 "cold $i"; done
+          run old /tmp/c-old-1 1 warm; run new /tmp/c-new-1 1 warm; du -sh /tmp/c-old-1 /tmp/c-new-1
+          run new /tmp/p-new 4 "cold, 4 at once"; run old /tmp/p-old 4 "cold, 4 at once"
