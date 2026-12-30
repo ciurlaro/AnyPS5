@@ -67,27 +67,25 @@ jobs:
           cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release -DBUILD_TESTING=ON -DCMAKE_C_COMPILER=gcc -DCMAKE_CXX_COMPILER=g++ -DANYPS5_ENABLE_SPIRV_TOOLS=ON "-DCMAKE_EXE_LINKER_FLAGS=$LINKER_FLAGS" "-DCMAKE_SHARED_LINKER_FLAGS=$LINKER_FLAGS" "-DCMAKE_MODULE_LINKER_FLAGS=$LINKER_FLAGS" > configure.log 2>&1 || { tail -40 configure.log; exit 1; }
       - name: Build
         run: |
-          s=$SECONDS; cmake --build build --parallel 4 --target agc_driver_address_draw_space_reuse_tests agc_driver_depth_plane_sampling_tests > b.log 2>&1 || { grep -E 'error|FAILED' b.log > e.log; sed -n 1,30p e.log; exit 1; }
+          s=$SECONDS; cmake --build build --parallel 4 --target agc_driver_bda_shadow_overlay_tests > b.log 2>&1 || { grep -E 'error|FAILED' b.log > e.log; sed -n 1,30p e.log; exit 1; }
           echo "built in $((SECONDS-s)) s"
       - name: Test
         run: |
           set +e
           useradd -m runner-user; chown -R runner-user .
-          run() { timeout 300 runuser -u runner-user -- env HOME=/home/runner-user CI=true ANYPS5_REQUIRE_VULKAN=1 GALLIUM_OVERRIDE_CPU_CAPS=avx ANYPS5_NO_SHADER_CACHE=1 "$@"; }
-          b() { cmake --build build --parallel 4 --target agc_driver_address_draw_space_reuse_tests agc_driver_depth_plane_sampling_tests > b2.log 2>&1 || tail -30 b2.log; chown -R runner-user .; }
-          c() { echo "== $1"; shift; run "$@" ctest --test-dir build -R '^agc_driver_(address_draw_space_reuse|depth_plane_tracked_units)' --output-on-failure --timeout 120 --no-tests=error --output-junit ctest.xml > o.log 2>&1; echo "ctest exit $?"; grep -aE "Test +#|tests passed|AGC graphics:|not tested" o.log | cut -c1-300; }
-          c before env
-          git apply fix.patch; git diff --stat -- core; b; c after env; python3 tools/check_skips.py build/ctest.xml; echo "check_skips exit $?"
-          python3 tools/check_test_registration.py --help > /dev/null 2>&1; grep -n "check_test_registration" .github/workflows/build.yml | head -2
-          c "after, one core" taskset -c 0
-          X=$(find build -type f -name agc_driver_address_draw_space_reuse_tests | head -1)
-          for m in watch unwatch probe; do echo "== case alone, $m"; run env ANYPS5_NO_SHADER_CACHE=1 APS5_WRITE_WATCH_IMPORTS=$m $X --case draw-sets-reused > o.log 2>&1; echo "exit $?"; grep -aE "AGC graphics:|not tested|tests passed" o.log; done
-          grep -a "not tested" build/Testing/Temporary/LastTest.log | sort | uniq -c
-          python3 - <<'P'
-          D='core/libs/prx/libSceAgcDriver/Graphics/src/'
-          def e(p,a,b):
-              s=open(D+p).read(); assert s.count(a)==1; open(D+p,'w').write(s.replace(a,b))
-          e('ShaderResources.cpp','    if (cacheValid && SameDrawSnapshots(result->snapshots, **target)) {','    if (false && cacheValid && SameDrawSnapshots(result->snapshots, **target)) {')
-          e('DepthSurface.cpp','            if (RuntimeSwitches::Set(RuntimeSwitch::NoDepthUnitRead)) {','            if (true) {')
-          P
-          git diff --stat -- core; b; c "after, both optimizations switched off in the driver" env
+          ctest --test-dir build -N -V -R '^agc_driver_bda_shadow_overlay$' | grep -aE "Test command|^ *[A-Z0-9_]+=" 
+          X=$(find "$PWD/build" -type f -name agc_driver_bda_shadow_overlay_tests | head -1); W=$PWD; mkdir -p out; chown runner-user out
+          cat > one.sh <<'Q'
+          #!/bin/bash
+          timeout 60 "$1" > "$2/$3.log" 2>&1; c=$?
+          [ $c = 0 ] && rm "$2/$3.log" || echo "$3 exit $c"
+          Q
+          chmod a+rx one.sh
+          r() { n=$1; j=$2; k=$3; mkdir -p out/$n; chown runner-user out/$n; s=$SECONDS
+            seq $k | runuser -u runner-user -- env HOME=/home/runner-user CI=true ANYPS5_REQUIRE_VULKAN=1 GALLIUM_OVERRIDE_CPU_CAPS=avx ANYPS5_NO_SHADER_CACHE=1 APS5_WRITE_WATCH_IMPORTS=watch xargs -P $j -I{} $W/one.sh $X $W/out/$n {} > out/$n.txt
+            echo "== $n: $k runs, $j at once, $(wc -l < out/$n.txt) not passed, $((SECONDS-s)) s"; sort -k2 out/$n.txt | awk '{print $2,$3}' | uniq -c
+            for f in $(find out/$n -name '*.log' | head -3); do echo "-- $f"; tail -25 $f | cut -c1-400; done
+            cat out/$n/*.log 2>/dev/null | grep -aE "BDA shadow overlay|skipped," | sort | uniq -c | sort -rn | head; }
+          r alone 1 150
+          r four 4 600
+          r sixteen 16 800
