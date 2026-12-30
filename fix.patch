@@ -1,18 +1,12 @@
-diff --git a/core/libs/prx/libSceAgcDriver/tests/execution/BdaShadowOverlay.cpp b/core/libs/prx/libSceAgcDriver/tests/execution/BdaShadowOverlay.cpp
-index a39553de7e5..4b0d45a7af0 100644
---- a/core/libs/prx/libSceAgcDriver/tests/execution/BdaShadowOverlay.cpp
-+++ b/core/libs/prx/libSceAgcDriver/tests/execution/BdaShadowOverlay.cpp
-@@ -1,4 +1,5 @@
- #include "prx/libSceAgcDriver/Execution/include/Driver/Draw/DrawPipeline.hpp"
-+#include "prx/libSceAgcDriver/Execution/include/Driver/Driver.hpp"
- #include "prx/libSceAgcDriver/Execution/include/GuestMemory.hpp"
- #include "prx/libSceAgcDriver/Execution/include/VulkanDevice.hpp"
- #include "prx/libSceAgcDriver/Graphics/include/GuestBufferMemory.hpp"
-@@ -582,6 +583,7 @@ int main() {
-             Require(sameOverlays(cachedFirst, cachedSecond) && sameOverlays(cachedFirst, uncached), "BDA shadow overlay cache: cached fast path diverged from uncached overlays");
- 
-             if (AddressSpaceCounters().enabled) {
-+                static_cast<void>(AgcDriver::DriverDetail::Driver::Get());
-                 using Range = ShaderRecompiler::BdaAbi::Range;
-                 struct Table {
-                     std::uint64_t serial = 0;
+diff --git a/core/libs/prx/libSceAgcDriver/tests/execution/IndirectRecordsOtherAddress.cpp b/core/libs/prx/libSceAgcDriver/tests/execution/IndirectRecordsOtherAddress.cpp
+index a8648b955b7..18ad35f4688 100644
+--- a/core/libs/prx/libSceAgcDriver/tests/execution/IndirectRecordsOtherAddress.cpp
++++ b/core/libs/prx/libSceAgcDriver/tests/execution/IndirectRecordsOtherAddress.cpp
+@@ -331,6 +331,7 @@ int main() {
+     _putenv_s("APS5_PROFILE_DRAW", "1");
+ #else
+     setenv("APS5_PROFILE_DRAW", "1", 1);
++    setenv("APS5_WRITE_WATCH_IMPORTS", "watch", 1);
+ #endif
+     try {
+         {

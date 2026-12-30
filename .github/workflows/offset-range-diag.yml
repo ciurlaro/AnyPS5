@@ -67,31 +67,25 @@ jobs:
           cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release -DBUILD_TESTING=ON -DCMAKE_C_COMPILER=gcc -DCMAKE_CXX_COMPILER=g++ -DANYPS5_ENABLE_SPIRV_TOOLS=ON "-DCMAKE_EXE_LINKER_FLAGS=$LINKER_FLAGS" "-DCMAKE_SHARED_LINKER_FLAGS=$LINKER_FLAGS" "-DCMAKE_MODULE_LINKER_FLAGS=$LINKER_FLAGS" > configure.log 2>&1 || { tail -40 configure.log; exit 1; }
       - name: Build
         run: |
-          s=$SECONDS; cmake --build build --parallel 4 --target agc_driver_bda_shadow_overlay_tests > b.log 2>&1 || { grep -E 'error|FAILED' b.log > e.log; sed -n 1,30p e.log; exit 1; }
+          s=$SECONDS; cmake --build build --parallel 4 --target agc_driver_indirect_records_other_address_tests agc_driver_indirect_records_other_address_pass_tests > b.log 2>&1 || { grep -E 'error|FAILED' b.log > e.log; sed -n 1,30p e.log; exit 1; }
           echo "built in $((SECONDS-s)) s"
       - name: Test
         run: |
           set +e
           useradd -m runner-user; chown -R runner-user .
-          ctest --test-dir build -N -V -R '^agc_driver_bda_shadow_overlay$' | grep -aE "Test command|^ *[A-Z0-9_]+=" 
-          X=$(find "$PWD/build" -type f -name agc_driver_bda_shadow_overlay_tests | head -1); W=$PWD; mkdir -p out; chown runner-user out
-          cat > one.sh <<'Q'
-          #!/bin/bash
-          timeout 60 "$1" > "$2/$3.log" 2>&1; c=$?
-          [ $c = 0 ] && rm "$2/$3.log" || echo "$3 exit $c"
-          Q
-          chmod a+rx one.sh
-          r() { n=$1; j=$2; k=$3; shift 3; mkdir -p out/$n; chown runner-user out/$n; s=$SECONDS
-            seq $k | runuser -u runner-user -- env HOME=/home/runner-user CI=true ANYPS5_REQUIRE_VULKAN=1 GALLIUM_OVERRIDE_CPU_CAPS=avx ANYPS5_NO_SHADER_CACHE=1 APS5_WRITE_WATCH_IMPORTS=watch "$@" xargs -P $j -I{} $W/one.sh $X $W/out/$n {} > out/$n.txt
-            echo "== $n: $k runs, $j at once, $(wc -l < out/$n.txt) not passed, $((SECONDS-s)) s"; awk '{print $2,$3}' out/$n.txt | sort | uniq -c
-            cat out/$n/*.log 2>/dev/null | grep -aE "AGC graphics:|skipped," | sort | uniq -c | sort -rn | head -5; }
-          b() { cmake --build build --parallel 4 --target agc_driver_bda_shadow_overlay_tests > b2.log 2>&1 || tail -30 b2.log; }
-          D=core/libs/prx/libSceAgcDriver/Execution/src/Driver/Draw/DrawPipeline.cpp
-          slow() { python3 -c "p='$D'; s=open(p).read(); a='        if (emptied && this == &Queue0()) Driver::Get().WakeDormantQueue0();'; assert s.count(a)==1; open(p,'w').write(s.replace(a,'        if (emptied) std::this_thread::sleep_for(std::chrono::milliseconds(200));'+chr(10)+a))"; }
-          r before-four 4 600
-          slow; b; r before-late-thread 4 40
-          git checkout -- $D; git apply fix.patch; git diff --stat -- core; b
-          r after-four 4 2000; r after-alone 1 50; r after-one-core 4 80 taskset -c 0
-          slow; b; r after-late-thread 4 40
-          git checkout -- $D; b; chown -R runner-user build
-          runuser -u runner-user -- env HOME=/home/runner-user CI=true ANYPS5_REQUIRE_VULKAN=1 GALLIUM_OVERRIDE_CPU_CAPS=avx ctest --test-dir build -R '^agc_driver_bda_shadow_overlay$' --no-tests=error --output-junit ctest.xml | tail -6; python3 tools/check_skips.py build/ctest.xml
+          W=$PWD; T=agc_driver_indirect_records_other_address
+          b() { chown -R root . ; cmake --build build --parallel 4 --target ${T}_tests > b2.log 2>&1 || tail -30 b2.log; chown -R runner-user .; }
+          e() { runuser -u runner-user -- env HOME=/home/runner-user CI=true ANYPS5_REQUIRE_VULKAN=1 GALLIUM_OVERRIDE_CPU_CAPS=avx "$@"; }
+          one() { echo "== $1"; n=$1; shift; e "$@" ctest --test-dir build -R "^$T(_draw_pipeline|_plan_verify|_pass)?$" --no-tests=error -V --timeout 120 --output-junit $n.xml > $n.log 2>&1
+            grep -aE ": passed|skipped, |tests passed$|untouched of|^AGC|Test +#|tests passed," $n.log | sed -E 's/^[0-9]+: //; s/ +[0-9.]+ sec//' | sort | uniq -c; python3 tools/check_skips.py build/$n.xml | cut -c1-200; }
+          many() { echo "== $1: $3 rounds, $2 at once"; n=$1; j=$2; k=$3; shift 3; s=$SECONDS
+            e "$@" ctest --test-dir build -R "^$T(_draw_pipeline|_plan_verify)?$" --no-tests=error --timeout 120 --repeat until-fail:$k --parallel $j > $n.log 2>&1
+            grep -aE "tests passed,|Skipped|Failed|Timeout" $n.log | sort | uniq -c | head; echo "$((SECONDS-s)) s"; }
+          one before
+          git apply fix.patch; git diff --stat -- core; b
+          one after
+          many after-three 3 40; many after-one-core 3 5 taskset -c 0
+          D=core/libs/prx/libSceAgcDriver/Graphics/src/GuestBufferMemory.cpp
+          python3 -c "p='$D'; s=open(p).read(); a='    if (topology.listing != ViewListing::Listed) return {{address, address + bytes}};'; assert s.count(a)==1; open(p,'w').write(s.replace(a,'    if (bytes != 0) return {{address, address + bytes}};'+chr(10)+a))"
+          b; one after-without-driver-fix
+          exit 0
