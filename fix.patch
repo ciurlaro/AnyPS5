@@ -1,0 +1,24 @@
+From 5a19cee7dcbcb39e3415e558668ddbb8d7f6584e Mon Sep 17 00:00:00 2001
+From: ciurlaro <cesareiurlaro@gmail.com>
+Date: Wed, 30 Dec 2026 06:06:40 +0100
+Subject: [PATCH] test(relinker): keep import audit fixtures out of the
+ repository's git status
+
+---
+ core/relinker/CMakeLists.txt | 2 +-
+ 1 file changed, 1 insertion(+), 1 deletion(-)
+
+diff --git a/core/relinker/CMakeLists.txt b/core/relinker/CMakeLists.txt
+index 13f71461832..23f74d5f36e 100644
+--- a/core/relinker/CMakeLists.txt
++++ b/core/relinker/CMakeLists.txt
+@@ -1466,5 +1466,5 @@ if(BUILD_TESTING)
+     file(MAKE_DIRECTORY ${relinkerTestTemp})
+     get_property(relinkerTests DIRECTORY PROPERTY TESTS)
+     set_property(TEST ${relinkerTests} APPEND PROPERTY ENVIRONMENT
+-        "TMPDIR=${relinkerTestTemp};TEMP=${relinkerTestTemp};TMP=${relinkerTestTemp};PYTHONUTF8=1")
++        "TMPDIR=${relinkerTestTemp};TEMP=${relinkerTestTemp};TMP=${relinkerTestTemp};PYTHONUTF8=1;GIT_CEILING_DIRECTORIES=${relinkerTestTemp}")
+ endif()
+-- 
+2.56.0
+

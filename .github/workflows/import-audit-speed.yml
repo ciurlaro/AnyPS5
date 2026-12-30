@@ -1,0 +1,46 @@
+name: Import audit speed
+on:
+  push:
+    branches: [ci/import-audit-speed]
+permissions:
+  contents: read
+env:
+
+jobs:
+  part:
+    if: github.repository == 'ciurlaro/AnyPS5'
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-2022]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 60
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+          submodules: recursive
+      - if: runner.os == 'Linux'
+        run: sudo apt-get update -qq && sudo apt-get install -y -qq ninja-build > /dev/null
+      - if: runner.os == 'Windows'
+        run: |
+          curl -sSfL -o "$RUNNER_TEMP/winlibs.zip" "https://github.com/brechtsanders/winlibs_mingw/releases/download/$WINLIBS_RELEASE/$WINLIBS_ZIP"
+          echo "$WINLIBS_SHA256  $RUNNER_TEMP/winlibs.zip" | sha256sum -c -
+          7z x "$RUNNER_TEMP/winlibs.zip" -oC:/winlibs > /dev/null
+          echo 'C:\winlibs\mingw64\bin' >> "$GITHUB_PATH"
+      - run: cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release -DCMAKE_CXX_COMPILER=g++ -DANYPS5_RELINKER_ONLY=ON -DBUILD_TESTING=ON > cfg.log 2>&1 || { tail -30 cfg.log; exit 1; }
+      - run: cmake --build build --parallel 4 > b.log 2>&1 || { tail -30 b.log; exit 1; }
+      - name: Compare
+        run: |
+          set +e
+          t() { ctest --test-dir build -R '^guest_import_audit' --timeout 120 --no-tests=error --output-on-failure > o.log 2>&1; c=$?; echo "$1: exit $c"; grep -aE 'Test +#' o.log | sed 's/\.\.\.*/ /'; [ $c = 0 ] || tail -40 o.log; }
+          busy() { for i in $(seq $((3 * $(nproc)))); do (while :; do :; done) & done; t "$1"; kill $(jobs -p); wait 2>/dev/null; }
+          all() { ctest --test-dir build --timeout 120 --parallel 4 --no-tests=error > a.log 2>&1; echo "$1: exit $?"; tr -d '\r' < a.log | grep -aE 'tests passed|Failed\)|Timeout\)|Not Run|Skipped\)|Total Test'; }
+          nproc
+          t "before, alone"; t "before, alone again"; busy "before, busy machine"; all "before, whole relinker suite"
+          git apply fix.patch && git diff --stat -- core
+          cmake -S . -B build > cfg.log 2>&1 || tail -30 cfg.log
+          t "after, alone"; t "after, alone again"; busy "after, busy machine"; all "after, whole relinker suite"
