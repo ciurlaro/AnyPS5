@@ -7031,6 +7031,25 @@ int main() {
     Require(!_ZN3WTF13isMainRunLoopEv());
     WKRunLoopInitializeMain();
     Require(_ZN3WTF13isMainRunLoopEv());
+    if (const char* rounds = std::getenv("RACE_ROUNDS")) {
+        const char* const parts = std::getenv("RACE_PARTS");
+        for (int round = std::atoi(rounds); round > 0; --round) {
+            for (const char* part = parts; *part; ++part) {
+                switch (*part) {
+                    case 'x': TestLoadsDuringLoadsOfOnePage(); break;
+                    case 'c': TestContentsDuringLoads(); break;
+                    case 't': TestLoadsOfTwoThreads(); break;
+                    case 'e': TestProcessesEndedByAnotherThread(); break;
+                    case 's': TestStateClientOfAnotherThread(); break;
+                    case 'a': TestAnswersAndLoadsOfAnotherThread(); break;
+                    case 'p': TestPresentationOfAnotherThread(); break;
+                    case 'l': TestListClearedByAnotherThread(); break;
+                    default: return 2;
+                }
+            }
+        }
+        return 0;
+    }
     for (const std::uint32_t sdkVersion : {0x03200001u, 0x09000000u, 0x06000000u}) {
         const ProgramOf program(sdkVersion);
         TestPageOfAnyProgram();
