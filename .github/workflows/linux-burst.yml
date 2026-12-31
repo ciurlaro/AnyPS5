@@ -1,0 +1,28 @@
+name: Linux burst
+on:
+  push:
+    branches: [ci/linux-burst]
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: burst-${{ github.event_name }}-${{ github.sha }}
+  cancel-in-progress: ${{ github.event_name != 'push' }}
+jobs:
+  eligibility:
+    runs-on: ubuntu-latest
+    steps:
+      - run: echo ok
+  windows:
+    needs: eligibility
+    runs-on: ubuntu-latest
+    steps:
+      - run: sleep 60
+  linux:
+    needs: eligibility
+    runs-on: ubuntu-latest
+    concurrency:
+      group: build-linux-${{ github.event_name == 'push' && github.ref || github.run_id }}
+      cancel-in-progress: false
+    steps:
+      - run: sleep 150
