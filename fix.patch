@@ -1,76 +1,24 @@
 diff --git a/core/libs/prx/libSceAgcDriver/tests/execution/BdaStoreHeapMirror.cpp b/core/libs/prx/libSceAgcDriver/tests/execution/BdaStoreHeapMirror.cpp
-index 23583a22cc8..c082afa9692 100644
+index 23583a22cc8..f514a175279 100644
 --- a/core/libs/prx/libSceAgcDriver/tests/execution/BdaStoreHeapMirror.cpp
 +++ b/core/libs/prx/libSceAgcDriver/tests/execution/BdaStoreHeapMirror.cpp
-@@ -809,7 +809,7 @@ bool CountHelperReads() {
+@@ -805,6 +805,7 @@ void ResolveUnderTheGpuMutex(std::uintptr_t, std::uintptr_t) {
+ 
+ bool CountHelperReads() {
+     if (AgcDriver::Graphics::CompareHelperServesGpuHolder()) trappedHelperReads.fetch_add(1, std::memory_order_acq_rel);
++    else if (trappedHelperReads.load(std::memory_order_acquire) == 0) std::this_thread::sleep_for(std::chrono::milliseconds(10));
+     return AgcDriver::Graphics::LabelTrapBypassed();
  }
  
- bool HelpersReadTrapTest(AgcDriver::VulkanDevice& device) {
--    constexpr int Attempts = 5;
-+    constexpr auto Patience = std::chrono::seconds(10);
-     static_cast<void>(AgcDriver::Graphics::LabelReadTrapsReady());
-     if (!GuestWriteWatch::GuestWriteWatchSetReadTrapResolver_nid_postfix(&ResolveUnderTheGpuMutex)) {
-         std::puts("skipped, the host write watch cannot set the read traps this test needs");
-@@ -826,9 +826,12 @@ bool HelpersReadTrapTest(AgcDriver::VulkanDevice& device) {
-     for (std::uint64_t block = 0; block < HeapBytes / Block; ++block) heap.Store((block + 1) * Block - Page, 0xffffffffu);
-     device.Dispatch(result, 1, 1, 1, {}, address);
-     device.WaitIdle();
--    for (std::uint32_t attempt = 0; attempt < Attempts && trappedHelperReads.load(std::memory_order_acquire) == 0; ++attempt) {
-+    const auto giveUp = std::chrono::steady_clock::now() + Patience;
-+    std::uint32_t attempts = 0;
-+    for (; trappedHelperReads.load(std::memory_order_acquire) == 0 && std::chrono::steady_clock::now() < giveUp; ++attempts) {
-+        const auto marker = attempts & 0xffu;
-         for (std::uint64_t block = 0; block < HeapBytes / Block; ++block) {
--            heap.Store((block + 1) * Block - Page, static_cast<std::uint32_t>(block + 1) << 8u | attempt);
-+            heap.Store((block + 1) * Block - Page, static_cast<std::uint32_t>(block + 1) << 8u | marker);
-             Require(GuestWriteWatch::GuestWriteWatchTrapReads_nid_postfix(trapped(block), Page), "BDA store heap mirror: a page of the heap was not read-trapped");
-         }
-         std::atomic<bool> finished{false};
-@@ -858,12 +861,12 @@ bool HelpersReadTrapTest(AgcDriver::VulkanDevice& device) {
-         Require(AgcDriver::Graphics::HeapMirrorsWithin(heap.Address(), heap.Address() + HeapBytes).mirrors == 1, "BDA store heap mirror: the heap with read-trapped pages was not heap mirrored");
-         for (std::uint64_t block = 0; block < HeapBytes / Block; ++block) {
-             Copy(device, trapped(block), output);
--            Require(output.Data()[0] == (static_cast<std::uint32_t>(block + 1) << 8u | attempt), "BDA store heap mirror: the mirror holds " + Hex(output.Data()[0]) + " of the read-trapped page of block " + std::to_string(block));
-+            Require(output.Data()[0] == (static_cast<std::uint32_t>(block + 1) << 8u | marker), "BDA store heap mirror: the mirror holds " + Hex(output.Data()[0]) + " of the read-trapped page of block " + std::to_string(block));
-         }
-     }
-     Require(trapResolves.load(std::memory_order_acquire) == 0, "BDA store heap mirror: a page that the mirror refresh of a GPU mutex holder read was resolved instead of read through the bypass");
-     if (trappedHelperReads.load(std::memory_order_acquire) == 0) {
--        std::printf("skipped, no refresh helper read a trapped page in %d attempts\n", Attempts);
-+        std::printf("skipped, no refresh helper read a trapped page in %u attempts\n", attempts);
-         return false;
-     }
-     std::printf("%u trapped pages read by refresh helpers\n", trappedHelperReads.load(std::memory_order_acquire));
 diff --git a/core/libs/prx/libSceAgcDriver/tests/execution/CompareHelpersReadTrap.cpp b/core/libs/prx/libSceAgcDriver/tests/execution/CompareHelpersReadTrap.cpp
-index 9f078b4f42b..d9d29f1f5ec 100644
+index 9f078b4f42b..3c1a6e65f82 100644
 --- a/core/libs/prx/libSceAgcDriver/tests/execution/CompareHelpersReadTrap.cpp
 +++ b/core/libs/prx/libSceAgcDriver/tests/execution/CompareHelpersReadTrap.cpp
-@@ -34,7 +34,7 @@ void Require(bool condition, const char* message) {
- constexpr std::size_t Pages = 256;
- constexpr std::size_t DifferentPage = 37;
+@@ -46,6 +46,7 @@ void ResolveUnderTheGpuMutex(std::uintptr_t, std::uintptr_t) {
  
--constexpr int Attempts = 5;
-+constexpr auto Patience = std::chrono::seconds(10);
+ bool CountHelperReads() {
+     if (AgcDriver::Graphics::CompareHelperServesGpuHolder()) helperReads.fetch_add(1, std::memory_order_acq_rel);
++    else if (helperReads.load(std::memory_order_acquire) == 0u) std::this_thread::sleep_for(std::chrono::milliseconds(10));
+     return AgcDriver::Graphics::LabelTrapBypassed();
+ }
  
- std::atomic<unsigned> resolves{0};
- std::atomic<unsigned> helperReads{0};
-@@ -78,7 +78,9 @@ int HelpersReadTrappedPagesForTheGpuMutexHolder() {
- #endif
-     std::vector<AgcDriver::Graphics::CompareSpan> spans;
-     for (std::size_t index = 0; index < Pages; ++index) spans.push_back({base + index * page, copy.data() + index * page, page});
--    for (int attempt = 0; attempt < Attempts && helperReads.load(std::memory_order_acquire) == 0u; ++attempt) {
-+    const auto giveUp = std::chrono::steady_clock::now() + Patience;
-+    unsigned attempts = 0;
-+    for (; helperReads.load(std::memory_order_acquire) == 0u && std::chrono::steady_clock::now() < giveUp; ++attempts) {
-         for (std::size_t index = 0; index < Pages; ++index) Require(GuestWriteWatch::GuestWriteWatchTrapReads_nid_postfix(begin + index * page, page), "a page of the test range was not trapped");
-         std::vector<std::uint8_t> equal(Pages, 2u);
-         std::atomic<bool> compared{false};
-@@ -106,7 +108,7 @@ int HelpersReadTrappedPagesForTheGpuMutexHolder() {
- #endif
-     Require(resolves.load(std::memory_order_acquire) == 0u, "a page the GPU mutex holder's compare read was resolved instead of read through the bypass");
-     if (helperReads.load(std::memory_order_acquire) == 0u) {
--        std::cout << "skipped, no compare helper read a trapped page in " << Attempts << " attempts\n";
-+        std::cout << "skipped, no compare helper read a trapped page in " << attempts << " attempts\n";
-         return Skipped;
-     }
-     std::cout << "compare helpers read trap test passed (" << helperReads.load(std::memory_order_acquire) << " trapped pages read by helpers)\n";

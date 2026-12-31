@@ -89,9 +89,9 @@ jobs:
             echo "$n $t: $k runs, $j at once, $load busy loops: passed $(grep -c '^0 ' $o.txt), skipped $(grep -c '^77 ' $o.txt), other $(grep -vcE '^(0|77) ' $o.txt), slowest $(awk '{print $2}' $o.txt | sort -n | tail -1) ms, $((SECONDS-s)) s in all"
             cat $o/*.log | grep -aE 'skipped,|BDA store heap mirror:|wrong|within 20' | sort | uniq -c | sort -rn | head -3; done; }
           all() { r $1-quiet 0 4 200; r $1-busy 32 4 100; r $1-busy-one-core 8 4 60 taskset -c 0; }
-          all before
+          r before-busy 32 4 60
           git apply fix.patch; git diff --stat -- core; chown -R root .
           cmake --build build --parallel 4 --target agc_driver_bda_store_heap_mirror_tests agc_driver_compare_helpers_read_trap_tests > b2.log 2>&1 || tail -30 b2.log; chown -R runner-user .
-          all after
+          r after-quiet 0 4 400; r after-busy 32 4 400; r after-busy-one-core 8 4 200 taskset -c 0
           EXTRA=APS5_MIRROR_REFRESH_THREADS=0 r after-no-helpers 0 2 2
           exit 0
