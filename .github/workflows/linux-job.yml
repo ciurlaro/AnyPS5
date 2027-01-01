@@ -1,0 +1,27 @@
+name: Linux job command
+on:
+  push:
+    branches: [ci/linux-job-5]
+permissions:
+  contents: read
+jobs:
+  trial:
+    if: github.repository == 'ciurlaro/AnyPS5'
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - {engine: podman, commit: e05d7d47de7064125d9553a61296d955be8fb0f9}
+          - {engine: docker, commit: a9f7b27a7f204a15200fb88a19a67c853136fe27}
+    name: good-${{ matrix.engine }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 350
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - run: |
+          git fetch -q https://github.com/boykopovar/AnyPS5.git ${{ matrix.commit }}
+          [ ${{ matrix.engine }} = docker ] || sudo usermod -aG "$(stat -c %G /dev/udmabuf)" runner
+          sudo -iu runner bash "$PWD/trial.sh" "$PWD" ${{ matrix.engine }} ${{ matrix.commit }} "$RUNNER_TEMP/results"
