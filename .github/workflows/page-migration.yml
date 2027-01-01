@@ -8,7 +8,7 @@ jobs:
   try:
     if: github.repository == 'ciurlaro/AnyPS5'
     runs-on: ubuntu-24.04
-    timeout-minutes: 15
+    timeout-minutes: 20
     strategy:
       fail-fast: false
       matrix:
@@ -22,8 +22,8 @@ jobs:
       - run: |
           uname -r; lscpu | grep 'Model name'
           gcc -O2 -pthread ci-probe/mig.c -o mig
-          if [ ${{ matrix.mode }} = compact ]; then sudo bash -c 'while :; do echo 1 > /proc/sys/vm/compact_memory; sleep 0.05; done' & fi
+          if [ ${{ matrix.mode }} = compact ]; then sudo bash -c 'while :; do echo 1 > /proc/sys/vm/compact_memory; done' & sudo bash -c 'g=/sys/kernel/mm/hugepages/hugepages-1048576kB/nr_hugepages; while :; do echo 11 > $g; n=$(cat $g); echo 0 > $g; echo $n > /tmp/gig; done' & fi
           sudo timeout 300 ./mig 1 25
           sudo timeout 300 ./mig 0 25
-          grep -E '^(pgmigrate_success|compact_migrate_scanned) ' /proc/vmstat | tr '\n' ' '; echo
+          grep -E '^(pgmigrate_success|compact_migrate_scanned) ' /proc/vmstat | tr '\n' ' '; echo; echo pgmigrate gig $(cat /tmp/gig)
           exit 0
