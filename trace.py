@@ -13,4 +13,7 @@ a = "    TestPipes(listener);\n"
 assert s.count(a) == 1
 s = s.replace(a, """    if (std::getenv("EARLY_ONLY")) { std::fprintf(stderr, "early part done after %lld ms\\n", static_cast<long long>(std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - traceStart).count())); std::_Exit(0); }
 """ + a)
+a = "    PollsAPipeClosedDuringTheWait();\n"
+assert s.count(a) == 1
+s = s.replace(a, '    if (std::getenv("FRONT_ONLY")) std::_Exit(0);\n' + a)
 open(p, "w").write(s)
