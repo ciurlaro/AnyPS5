@@ -5,25 +5,23 @@ on:
 permissions:
   contents: read
 jobs:
-  try:
+  quick:
     if: github.repository == 'ciurlaro/AnyPS5'
     runs-on: ubuntu-24.04
-    timeout-minutes: 20
-    strategy:
-      fail-fast: false
-      matrix:
-        mode: [compact]
-        machine: [1, 2, 3, 4, 5, 6]
-    name: ${{ matrix.mode }} ${{ matrix.machine }}
+    timeout-minutes: 15
     steps:
-      - uses: actions/checkout@v6
+      - uses: actions/checkout@v7
         with:
-          sparse-checkout: ci-probe
+          persist-credentials: false
+          fetch-depth: 2
+          ref: 8df3b113c10bd3cb69941630b5f82163ccc344ee
       - run: |
-          uname -r; lscpu | grep 'Model name'
-          gcc -O2 -pthread ci-probe/mig.c -o mig
-          if [ ${{ matrix.mode }} = compact ]; then sudo bash -c 'while :; do echo 1 > /proc/sys/vm/compact_memory; done' & sudo bash -c 'g=/sys/kernel/mm/hugepages/hugepages-1048576kB/nr_hugepages; while :; do echo 11 > $g; n=$(cat $g); echo 0 > $g; echo $n > /tmp/gig; done' & fi
-          sudo timeout 420 ./mig 1 30
-          sudo timeout 420 ./mig 0 30
-          grep -E '^(pgmigrate_success|compact_migrate_scanned) ' /proc/vmstat | tr '\n' ' '; echo; echo pgmigrate gig $(cat /tmp/gig)
+          set +e; cd core/libs; f=prx/libc/src/GuestWriteWatch.cpp; t=tests/LinuxWriteWatchLostProtection.cpp; O=$RUNNER_TEMP
+          c() { g++ -std=c++20 -g -pthread -I. "$@"; }
+          c -O2 $t $f -o $O/plain && c -O2 -fsanitize=address,undefined $t $f -o $O/asan && c -O2 -fsanitize=thread $t $f -o $O/tsan || exit 1
+          sed 's/if (!ownStore) rearmLost/rearmLost/' $f > $O/first.cpp; sed '/if (!ownStore) rearmLost/d' $f > $O/old.cpp
+          c -O2 $t $O/first.cpp -o $O/first 2> /dev/null; c -O2 $t $O/old.cpp -o $O/old 2> /dev/null
+          for v in old first; do timeout 20 $O/$v; echo "QUICK $v exit $?"; done
+          for v in plain asan tsan; do p=0; for i in $(seq 20); do timeout 30 $O/$v; c=$?; if [ $c = 0 ]; then p=$((p+1)); else echo "QUICK $v exit $c"; fi; done; echo "QUICK $v passed $p of 20"; done
+          for i in 1 2 3; do timeout 30 taskset -c 0 $O/plain; echo "QUICK one core exit $?"; done
           exit 0
