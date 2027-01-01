@@ -1,7 +1,7 @@
 name: Linux job command
 on:
   push:
-    branches: [ci/linux-job-2]
+    branches: [ci/linux-job-3]
 permissions:
   contents: read
 jobs:
@@ -11,10 +11,7 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - {name: good, engine: docker, commit: e05d7d47de7064125d9553a61296d955be8fb0f9}
-          - {name: good-podman, engine: podman, commit: e05d7d47de7064125d9553a61296d955be8fb0f9}
-          - {name: compile-34126, engine: docker, commit: 6e9c464015367d38243f1e182e1703ff47c1b3e8}
-          - {name: skip-34180, engine: docker, commit: 54a40bcb2f63d73b7c5cfb66256357c71c0cf042}
+          - {name: stencil-33944, engine: docker, commit: 86bda758851b4407ad966c563ddcc83eb196aa8b}
     name: ${{ matrix.name }}
     runs-on: ubuntu-24.04
     timeout-minutes: 350
