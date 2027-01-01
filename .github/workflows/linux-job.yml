@@ -1,38 +1,27 @@
 name: Linux job command
 on:
   push:
-    branches: [ci/linux-job-3]
+    branches: [ci/linux-job-device]
 permissions:
   contents: read
 jobs:
-  trial:
+  device:
     if: github.repository == 'ciurlaro/AnyPS5'
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - {name: stencil-33944, engine: docker, commit: 86bda758851b4407ad966c563ddcc83eb196aa8b}
-    name: ${{ matrix.name }}
     runs-on: ubuntu-24.04
-    timeout-minutes: 350
+    timeout-minutes: 15
     steps:
       - uses: actions/checkout@v7
         with:
           persist-credentials: false
-          fetch-depth: 0
       - run: |
-          nproc; free -m | sed -n 2p; df -h / | tail -1; docker version --format '{{.Server.Version}}'
-          git fetch -q https://github.com/boykopovar/AnyPS5.git ${{ matrix.commit }}
-          chmod -R go-rwx .
-          podman --version
-          set +e
-          python3 tools/linux-job/run.py ${{ matrix.commit }} --engine ${{ matrix.engine }} --output "$RUNNER_TEMP/results"
-          status=$?
-          df -h / | tail -1
-          echo "STATUS ${{ matrix.name }} $status"
-          cat "$RUNNER_TEMP/results/summary.json"
-          for name in tests timeouts-alone; do
-            [ -f "$RUNNER_TEMP/results/$name.xml" ] && python3 -c "import sys,xml.etree.ElementTree as E; [print('--', t.get('name'), t.get('time'), chr(10), (t.findtext('system-out') or '')[-2500:]) for t in E.parse(sys.argv[1]).iter('testcase') if t.find('failure') is not None]" "$RUNNER_TEMP/results/$name.xml"
-          done
-          cat "$RUNNER_TEMP"/results/skips-*.log
-          exit $status
+          ls -l /dev/udmabuf; id
+          printf 'FROM ubuntu:24.04\nRUN apt-get update -qq && apt-get install -y -qq python3 >/dev/null && useradd -m tester\nUSER tester\n' > D
+          try() {
+            flags=$(python3 -c "import sys; sys.path.insert(0,'tools/linux-job'); import run; print(*run.device('$1'))") || { echo "$1: refused"; return; }
+            echo "$1 flags: $flags"
+            $1 run --rm --cap-drop ALL --security-opt no-new-privileges --security-opt seccomp=unconfined $flags -v "$PWD/probe-device.py:/p.py:ro" t python3 /p.py 2>&1 | tail -2
+          }
+          for e in docker podman; do $e build -q -t t - < D > /dev/null; try $e; done
+          echo "--- podman with access through a group"
+          sudo usermod -aG "$(stat -c %G /dev/udmabuf)" runner
+          export -f try; sudo -u runner -i bash -c "cd $PWD; $(declare -f try); export XDG_RUNTIME_DIR=/run/user/$(id -u); id; try podman"

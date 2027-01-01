@@ -16,6 +16,7 @@ CONFIGURE = ["-G", "Ninja", "-DCMAKE_BUILD_TYPE=Release", "-DBUILD_TESTING=ON",
              "-DCMAKE_C_COMPILER=gcc", "-DCMAKE_CXX_COMPILER=g++",
              "-DCMAKE_C_COMPILER_LAUNCHER=ccache", "-DCMAKE_CXX_COMPILER_LAUNCHER=ccache",
              "-DANYPS5_ENABLE_SPIRV_TOOLS=ON", *(f"-DCMAKE_{kind}_LINKER_FLAGS={LINKER}" for kind in ("EXE", "SHARED", "MODULE"))]
+CTEST = ["--output-on-failure", "--timeout", "120"]
 TEST_ENVIRONMENT = {"ANYPS5_REQUIRE_VULKAN": "1", "GALLIUM_OVERRIDE_CPU_CAPS": "avx"}
 LISTED = re.compile(r"^\s+(\d+) - (\S+) \(([^)]*)\)")
 DOWNLOAD = re.compile(r"Could not\s+download")
@@ -100,8 +101,8 @@ class Job:
 
     def ctest(self, name, parallel, *arguments):
         log, junit = RESULTS / f"{name}-ctest.log", RESULTS / f"{name}.xml"
-        status = self.run(name, "python3", "tools/select_tests.py", "ctest", "build", *arguments, "--output-on-failure",
-                          "--timeout", "120", "--output-log", str(log), "--output-junit", str(junit),
+        status = self.run(name, "python3", "tools/select_tests.py", "ctest", "build", *arguments, *CTEST,
+                          "--output-log", str(log), "--output-junit", str(junit),
                           environment={**TEST_ENVIRONMENT, "CTEST_PARALLEL_LEVEL": str(parallel)})
         if not junit.exists():
             raise Stop(FAILED, f"{name}: ctest wrote no report")

@@ -2,17 +2,19 @@
 import argparse
 import hashlib
 import json
+import os
 import re
 import shutil
 import subprocess
 import sys
 import tempfile
-import time
+import uuid
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
 ROOT = HERE.parent.parent
 WORKFLOW = ROOT / ".github" / "workflows" / "build-linux.yml"
+DEVICE = Path("/dev/udmabuf")
 CACHE = "anyps5-linux-job-ccache"
 PASSED, FAILED, NOT_TESTED = 0, 1, 2
 
@@ -66,9 +68,19 @@ def stage(repo, commit, folder):
         path.chmod(0o755 if path.is_dir() else 0o644)
 
 
-def container(options, tag, name, commit, folder):
+def device(engine):
+    if not DEVICE.exists():
+        raise NotTested(f"{DEVICE} does not exist and two tests need it; load it with: sudo modprobe udmabuf")
+    if Path(engine).name != "podman":
+        return ["--device", str(DEVICE), "--group-add", str(DEVICE.stat().st_gid)]
+    if not os.access(DEVICE, os.R_OK | os.W_OK):
+        raise NotTested(f"{DEVICE} is not open to this user and two tests need it; join the group that owns it, usually kvm")
+    return ["--device", str(DEVICE), "--group-add", "keep-groups"]
+
+
+def container(options, tag, name, commit, folder, devices):
     return [options.engine, "run", "--name", name, "--init", "--platform", "linux/amd64",
-            "--cap-drop", "ALL", "--security-opt", "no-new-privileges", "--security-opt", "seccomp=unconfined",
+            "--cap-drop", "ALL", "--security-opt", "no-new-privileges", "--security-opt", "seccomp=unconfined", *devices,
             "--tmpfs", "/dev/shm:rw,nosuid,nodev,exec,mode=1777",
             "--volume", f"{folder}:/input:ro",
             "--volume", f"{CACHE}:/ccache{'' if options.save_cache else ':ro'}",
@@ -82,12 +94,13 @@ def test(options):
     results = Path(options.output or f"linux-job-{commit[:12]}").resolve()
     if results.exists():
         raise NotTested(f"{results} already exists")
+    devices = device(options.engine)
     tag = image(options.engine, options.rebuild_image)
-    name = f"anyps5-linux-job-{commit[:12]}-{int(time.time())}"
+    name = f"anyps5-linux-job-{commit[:12]}-{uuid.uuid4().hex[:12]}"
     inputs = tempfile.TemporaryDirectory()
     try:
         stage(repo, commit, Path(inputs.name))
-        status = subprocess.run(container(options, tag, name, commit, inputs.name)).returncode
+        status = subprocess.run(container(options, tag, name, commit, inputs.name, devices)).returncode
         copied = subprocess.run([options.engine, "cp", f"{name}:/work/results", str(results)], capture_output=True, text=True)
     finally:
         subprocess.run([options.engine, "rm", "--force", "--volumes", name], capture_output=True)
