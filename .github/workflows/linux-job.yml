@@ -1,0 +1,41 @@
+name: Linux job command
+on:
+  push:
+    branches: [ci/linux-job]
+permissions:
+  contents: read
+jobs:
+  trial:
+    if: github.repository == 'ciurlaro/AnyPS5'
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - {name: good, commit: e05d7d47de7064125d9553a61296d955be8fb0f9}
+          - {name: compile-34126, commit: 6e9c464015367d38243f1e182e1703ff47c1b3e8}
+          - {name: stencil-33944, commit: b321d2bce5ee65ed4cb1f04cae6021cf432d1c6b}
+          - {name: display-34157, commit: 8361e3110b73fe908488a3e2d768c4093735bdcb}
+          - {name: skip-34180, commit: 54a40bcb2f63d73b7c5cfb66256357c71c0cf042}
+          - {name: skip-34227, commit: 0b10c261ecec3919f8887b318704a6ee5445f879}
+    name: ${{ matrix.name }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 350
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - run: |
+          nproc; free -m | sed -n 2p; df -h / | tail -1; docker version --format '{{.Server.Version}}'
+          git fetch -q https://github.com/boykopovar/AnyPS5.git ${{ matrix.commit }}
+          set +e
+          python3 tools/linux-job/run.py ${{ matrix.commit }} --output "$RUNNER_TEMP/results"
+          status=$?
+          df -h / | tail -1
+          echo "STATUS ${{ matrix.name }} $status"
+          cat "$RUNNER_TEMP/results/summary.json"
+          for name in tests timeouts-alone; do
+            [ -f "$RUNNER_TEMP/results/$name.xml" ] && python3 -c "import sys,xml.etree.ElementTree as E; [print('--', t.get('name'), t.get('time'), chr(10), (t.findtext('system-out') or '')[-2500:]) for t in E.parse(sys.argv[1]).iter('testcase') if t.find('failure') is not None]" "$RUNNER_TEMP/results/$name.xml"
+          done
+          cat "$RUNNER_TEMP"/results/skips-*.log
+          exit $status
