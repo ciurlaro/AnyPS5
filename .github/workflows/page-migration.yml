@@ -1,0 +1,29 @@
+name: Page migration
+on:
+  push:
+    branches: [ci/page-migration]
+permissions:
+  contents: read
+jobs:
+  try:
+    if: github.repository == 'ciurlaro/AnyPS5'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        mode: [quiet, compact]
+        machine: [1, 2, 3]
+    name: ${{ matrix.mode }} ${{ matrix.machine }}
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          sparse-checkout: ci-probe
+      - run: |
+          uname -r; lscpu | grep 'Model name'
+          gcc -O2 -pthread ci-probe/mig.c -o mig
+          if [ ${{ matrix.mode }} = compact ]; then sudo bash -c 'while :; do echo 1 > /proc/sys/vm/compact_memory; sleep 0.05; done' & fi
+          sudo timeout 300 ./mig 1 25
+          sudo timeout 300 ./mig 0 25
+          grep -E '^(pgmigrate_success|compact_migrate_scanned) ' /proc/vmstat | tr '\n' ' '; echo
+          exit 0
