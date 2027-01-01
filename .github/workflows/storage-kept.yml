@@ -6,22 +6,144 @@ permissions:
   contents: read
   actions: read
 jobs:
-  try:
+  quick:
+    if: github.repository == 'ciurlaro/AnyPS5'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+          fetch-depth: 2
+          ref: 5543ff59449b053284daf4f79bcd29a1e86ca4fd
+      - run: |
+          cd core/libs; f=prx/libc/src/GuestWriteWatch.cpp; t=tests/LinuxWriteWatchLostProtection.cpp
+          for s in "" "-fsanitize=address,undefined" "-fsanitize=thread"; do g++ -std=c++20 -Wall -Wextra -O2 -g $s -pthread -I. $t $f -o "new$s" || exit 1; done
+          git show HEAD~1:core/libs/$f > old.cpp; g++ -std=c++20 -O2 -pthread -I. $t old.cpp -o old
+          for i in 1 2 3; do ./old; echo "QUICK old exit $?"; done
+          for s in "" "-fsanitize=address,undefined" "-fsanitize=thread"; do p=0; for i in $(seq 20); do "./new$s"; c=$?; [ $c = 0 ] && p=$((p+1)) || echo "QUICK new$s exit $c"; done; echo "QUICK new$s passed $p of 20"; done
+          for i in 1 2 3; do taskset -c 0 ./new; echo "QUICK one core exit $?"; done
+          exit 0
+  build:
     if: github.repository == 'ciurlaro/AnyPS5'
     runs-on: ubuntu-24.04
     container:
       image: ubuntu:24.04
       options: --init --privileged --shm-size=4g
-    timeout-minutes: 25
+    timeout-minutes: 200
     defaults:
       run:
         shell: bash
     strategy:
       fail-fast: false
       matrix:
-        mode: [compact, hog, huge, all, swap]
-        machine: [1, 2, 3]
-    name: ${{ matrix.mode }} ${{ matrix.machine }}
+        include:
+          - {name: fixed, ref: 5543ff59449b053284daf4f79bcd29a1e86ca4fd}
+    name: build ${{ matrix.name }}
+    steps:
+      - run: |
+          apt-get update -qq
+          DEBIAN_FRONTEND=noninteractive apt-get install -y -qq sudo locales xz-utils zstd file git ca-certificates curl python3 cmake ninja-build gcc g++ binutils pkg-config nodejs libx11-dev libxext-dev libxrandr-dev libasound2-dev libudev-dev libpulse-dev libvulkan1 vulkan-tools time tzdata unzip > /dev/null
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+          ref: ${{ matrix.ref }}
+      - run: |
+          git config --global --add safe.directory '*'
+          git submodule update --init --recursive --depth 1 --jobs 8
+      - name: Build lavapipe
+        if: matrix.name == 'new'
+        run: |
+          bash tools/ci_lavapipe.sh --build > lavapipe.log 2>&1 || { tail -60 lavapipe.log; exit 1; }
+      - name: Install the wild linker
+        shell: bash
+        env:
+          WILD_VERSION: 0.10.0
+          WILD_SHA256: 641265506a7c06cfb03181b8916ab663ec8407855db6d4db7f8450667d105283
+        run: |
+          tools=$RUNNER_TOOL_CACHE/wild
+          mkdir -p "$tools" 2>/dev/null && test -w "$tools" || { tools=$RUNNER_TEMP/wild; mkdir -p "$tools"; }
+          dir=$tools/$WILD_VERSION
+          tmp=
+          probe=$(mktemp -d "$RUNNER_TEMP/wild-probe.XXXXXX")
+          trap 'rm -rf "$tmp" "$probe"' EXIT
+          if [ ! -x "$dir/bin/ld" ]; then
+            tmp=$(mktemp -d "$tools/.wild.XXXXXX")
+            name=wild-linker-$WILD_VERSION-x86_64-unknown-linux-gnu
+            curl -fsSL --retry 3 -o "$tmp/$name.tar.gz" "https://github.com/davidlattimore/wild/releases/download/$WILD_VERSION/$name.tar.gz"
+            echo "$WILD_SHA256  $tmp/$name.tar.gz" | sha256sum -c -
+            tar -xzf "$tmp/$name.tar.gz" -C "$tmp"
+            mkdir -p "$tmp/out/bin"
+            mv "$tmp/$name/wild" "$tmp/out/bin/wild"
+            ln -s wild "$tmp/out/bin/ld"
+            mv -T "$tmp/out" "$dir" 2>/dev/null || test -x "$dir/bin/ld"
+          fi
+          echo 'int main(void) { return 0; }' > "$probe/main.c"
+          gcc "-B$dir/bin" "$probe/main.c" -o "$probe/main"
+          readelf -p .comment "$probe/main" | grep -F "Linker: Wild $WILD_VERSION"
+          echo "LINKER_FLAGS=-B$dir/bin" >> "$GITHUB_ENV"
+      - name: Build
+        run: |
+          python3 - <<'Q'
+          p='core/libs/prx/libSceAgcDriver/tests/execution/StorageKeptBesideCpuWrite.cpp'
+          s=open(p).read()
+          a='    return Report(std::string(image.name) + ", " + name, FirstDifference(surface.Data(), settled.Data(), bytes, "is not what the same steps leave one at a time"));'
+          assert s.count(a)==1
+          d="""    if (std::memcmp(surface.Data(), settled.Data(), bytes) != 0) {
+                  GuestSurface again;
+                  for (const auto& step : steps) {
+                      step(again.Data());
+                      StorageTexture::FlushAllPending("test");
+                      Read(again.Data(), bytes);
+                  }
+                  std::cout << "DIAG " << image.name << ", " << name << ": again equals settled " << (std::memcmp(again.Data(), settled.Data(), bytes) == 0) << ", again equals surface " << (std::memcmp(again.Data(), surface.Data(), bytes) == 0) << std::endl;
+                  for (std::size_t at = 0; at < bytes; at += PageBytes) {
+                      std::size_t count = 0;
+                      std::size_t where = 0;
+                      for (std::size_t k = 0; k < PageBytes; ++k) if (surface.Data()[at + k] != settled.Data()[at + k] && count++ == 0) where = at + k;
+                      if (count == 0) continue;
+                      std::uint64_t words[3];
+                      std::memcpy(&words[0], surface.Data() + (where & ~std::size_t{7}), 8);
+                      std::memcpy(&words[1], settled.Data() + (where & ~std::size_t{7}), 8);
+                      std::memcpy(&words[2], again.Data() + (where & ~std::size_t{7}), 8);
+                      std::cout << "DIAG page 0x" << std::hex << at << " first 0x" << where << std::dec << " bytes " << count << std::hex << " surface " << words[0] << " settled " << words[1] << " again " << words[2] << std::dec << std::endl;
+                  }
+              }
+          """
+          open(p,'w').write(s.replace(a,d+a))
+          Q
+          B=build-${{ matrix.name }}
+          cmake -S . -B $B -G Ninja -DCMAKE_BUILD_TYPE=Release -DBUILD_TESTING=ON -DCMAKE_C_COMPILER=gcc -DCMAKE_CXX_COMPILER=g++ -DANYPS5_ENABLE_SPIRV_TOOLS=ON "-DCMAKE_EXE_LINKER_FLAGS=$LINKER_FLAGS" "-DCMAKE_SHARED_LINKER_FLAGS=$LINKER_FLAGS" "-DCMAKE_MODULE_LINKER_FLAGS=$LINKER_FLAGS" > configure.log 2>&1 || { tail -40 configure.log; exit 1; }
+          s=$SECONDS; cmake --build $B --parallel 4 --target agc_driver_storage_kept_beside_cpu_write_tests > b.log 2>&1 || { grep -E 'error|FAILED|undefined' b.log | head -30; tail -30 b.log; exit 1; }
+          echo "built in $((SECONDS-s)) s"
+          find $B \( -type f -o -type l \) \( -name agc_driver_storage_kept_beside_cpu_write_tests -o -name '*.prx' -o -name '*.so' -o -name '*.so.*' \) > list
+          [ ${{ matrix.name }} = new ] && find "$RUNNER_TEMP/lavapipe" \( -type f -o -type l \) >> list
+          tar -cP -T list | zstd -T0 -6 > ${{ matrix.name }}.tar.zst; ls -l *.zst; wc -l list
+          mv $B whole; tar -xP --zstd -f ${{ matrix.name }}.tar.zst
+          t=$PWD/$(find $B -type f -name agc_driver_storage_kept_beside_cpu_write_tests)
+          if ldd $t | grep 'not found'; then exit 1; fi
+          if [ ${{ matrix.name }} = new ]; then mkdir -p empty; cd empty; ANYPS5_NO_SHADER_CACHE=1 ANYPS5_REQUIRE_VULKAN=1 GALLIUM_OVERRIDE_CPU_CAPS=avx $t --watched-imports > check.log 2>&1; echo "check $?"; grep -c ': ok' check.log; grep -aE 'FAILED|DIAG|not run' check.log || true; fi
+      - uses: actions/upload-artifact@v7
+        with:
+          name: ${{ matrix.name }}
+          path: ${{ matrix.name }}.tar.zst
+          compression-level: 0
+          retention-days: 3
+  try:
+    needs: build
+    runs-on: ubuntu-24.04
+    container:
+      image: ubuntu:24.04
+      options: --init --privileged --shm-size=4g
+    timeout-minutes: 45
+    defaults:
+      run:
+        shell: bash
+    strategy:
+      fail-fast: false
+      matrix:
+        machine: [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12]
+    name: machine ${{ matrix.machine }}
     steps:
       - run: |
           apt-get update -qq
@@ -32,10 +154,13 @@ jobs:
           name: new
           run-id: 53071303432
           github-token: ${{ github.token }}
+      - uses: actions/download-artifact@v8
+        with:
+          name: fixed
       - name: Test
         run: |
           set +e
-          for a in new; do tar -xP --zstd -f $a.tar.zst; done
+          for a in new fixed; do tar -xP --zstd -f $a.tar.zst; done
           export VK_DRIVER_FILES=$RUNNER_TEMP/lavapipe/share/vulkan/icd.d/lvp_icd.x86_64.json ANYPS5_NO_SHADER_CACHE=1 ANYPS5_REQUIRE_VULKAN=1 GALLIUM_OVERRIDE_CPU_CAPS=avx CI=true
           W=$PWD; mkdir -p out empty; cd empty
           cat > one.sh <<'Q'
@@ -51,7 +176,7 @@ jobs:
             echo "RESULT $v $n: $k runs, passed $(grep -c '^0$' $o.txt), skipped $(grep -c '^77$' $o.txt), other $(grep -vcE '^(0|77)$' $o.txt), $((SECONDS-s)) s"
             grep -haE 'FAILED|DIAG' $o/*.log | cut -c1-260 | sort | uniq -c | sort -rn | head -12; }
           uname -r; free -m | head -3; ls -l /dev/udmabuf /dev/userfaultfd; cat /sys/kernel/mm/transparent_hugepage/enabled /proc/sys/kernel/numa_balancing; swapon --show
-          export SECONDS_LEFT_AT=$(( $(date +%s) + 840 ))
+          export SECONDS_LEFT_AT=$(( $(date +%s) + 1900 ))
           r first new 0 1 1; grep -aE 'write-watch|not run|guest memory changed|host imports at' $W/out/first-new/1.log | cut -c1-330
           cat > hog.py <<'Q'
           import mmap,os,random,sys,time
@@ -76,12 +201,8 @@ jobs:
           huge() { echo always > /sys/kernel/mm/transparent_hugepage/enabled; echo advise > /sys/kernel/mm/transparent_hugepage/shmem_enabled; echo 10 > /sys/kernel/mm/transparent_hugepage/khugepaged/scan_sleep_millisecs; echo 10 > /sys/kernel/mm/transparent_hugepage/khugepaged/alloc_sleep_millisecs; }
           stat() { grep -E '^(compact_success|compact_migrate_scanned|pgmigrate_success|thp_collapse_alloc|pswpout|pgsteal_direct) ' /proc/vmstat | tr '\n' ' '; echo; }
           stat
-          case ${{ matrix.mode }} in
-            compact) compact & c=$!; r compact new 0 8 400; kill $c ;;
-            hog) python3 hog.py 0.6 900 & r hog new 0 6 300; pkill -f hog.py ;;
-            huge) huge; r huge new 0 8 400 ;;
-            all) huge; compact & c=$!; python3 hog.py 0.5 900 & LP_NUM_THREADS=16 r all new 4 8 300; kill $c; pkill -f hog.py ;;
-            swap) python3 hog.py 0.95 900 & r swap new 0 6 250; pkill -f hog.py ;;
-          esac
+          while :; do echo 1 > /proc/sys/vm/compact_memory; done & c=$!
+          for round in 1 2 3 4 5 6; do for v in new fixed; do r round$round $v 0 8 150; done; done
+          kill $c
           stat; free -m | head -3
           exit 0
