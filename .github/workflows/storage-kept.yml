@@ -1,7 +1,7 @@
 name: Storage kept
 on:
   push:
-    branches: [ci/storage-kept]
+    branches: [ci/storage-split]
 permissions:
   contents: read
   actions: read
@@ -15,14 +15,16 @@ jobs:
         with:
           persist-credentials: false
           fetch-depth: 2
-          ref: 5543ff59449b053284daf4f79bcd29a1e86ca4fd
+          ref: 8df3b113c10bd3cb69941630b5f82163ccc344ee
       - run: |
-          cd core/libs; f=prx/libc/src/GuestWriteWatch.cpp; t=tests/LinuxWriteWatchLostProtection.cpp
-          for s in "" "-fsanitize=address,undefined" "-fsanitize=thread"; do g++ -std=c++20 -Wall -Wextra -O2 -g $s -pthread -I. $t $f -o "new$s" || exit 1; done
-          git show HEAD~1:core/libs/$f > old.cpp; g++ -std=c++20 -O2 -pthread -I. $t old.cpp -o old
-          for i in 1 2 3; do ./old; echo "QUICK old exit $?"; done
-          for s in "" "-fsanitize=address,undefined" "-fsanitize=thread"; do p=0; for i in $(seq 20); do "./new$s"; c=$?; [ $c = 0 ] && p=$((p+1)) || echo "QUICK new$s exit $c"; done; echo "QUICK new$s passed $p of 20"; done
-          for i in 1 2 3; do taskset -c 0 ./new; echo "QUICK one core exit $?"; done
+          cd core/libs; f=prx/libc/src/GuestWriteWatch.cpp; t=tests/LinuxWriteWatchLostProtection.cpp; O=$RUNNER_TEMP
+          c() { g++ -std=c++20 -Wall -Wextra -g -pthread -I. "$@"; }
+          c -O2 $t $f -o $O/plain && c -O2 -fsanitize=address,undefined $t $f -o $O/asan && c -O2 -fsanitize=thread $t $f -o $O/tsan || exit 1
+          sed 's/if (!ownStore) rearmLost/rearmLost/' $f > $O/first.cpp; sed '/if (!ownStore) rearmLost/d' $f > $O/old.cpp
+          c -O2 $t $O/first.cpp -o $O/first 2> /dev/null; c -O2 $t $O/old.cpp -o $O/old 2> /dev/null
+          for v in old first; do timeout 20 $O/$v; echo "QUICK $v exit $?"; done
+          for v in plain asan tsan; do p=0; for i in $(seq 20); do timeout 30 $O/$v; c=$?; if [ $c = 0 ]; then p=$((p+1)); else echo "QUICK $v exit $c"; fi; done; echo "QUICK $v passed $p of 20"; done
+          for i in 1 2 3; do timeout 30 taskset -c 0 $O/plain; echo "QUICK one core exit $?"; done
           exit 0
   build:
     if: github.repository == 'ciurlaro/AnyPS5'
@@ -38,7 +40,7 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - {name: fixed, ref: 5543ff59449b053284daf4f79bcd29a1e86ca4fd}
+          - {name: split, ref: 8df3b113c10bd3cb69941630b5f82163ccc344ee}
     name: build ${{ matrix.name }}
     steps:
       - run: |
@@ -135,7 +137,7 @@ jobs:
     container:
       image: ubuntu:24.04
       options: --init --privileged --shm-size=4g
-    timeout-minutes: 45
+    timeout-minutes: 60
     defaults:
       run:
         shell: bash
@@ -157,10 +159,15 @@ jobs:
       - uses: actions/download-artifact@v8
         with:
           name: fixed
+          run-id: 53086607181
+          github-token: ${{ github.token }}
+      - uses: actions/download-artifact@v8
+        with:
+          name: split
       - name: Test
         run: |
           set +e
-          for a in new fixed; do tar -xP --zstd -f $a.tar.zst; done
+          for a in new fixed split; do tar -xP --zstd -f $a.tar.zst; done
           export VK_DRIVER_FILES=$RUNNER_TEMP/lavapipe/share/vulkan/icd.d/lvp_icd.x86_64.json ANYPS5_NO_SHADER_CACHE=1 ANYPS5_REQUIRE_VULKAN=1 GALLIUM_OVERRIDE_CPU_CAPS=avx CI=true
           W=$PWD; mkdir -p out empty; cd empty
           cat > one.sh <<'Q'
@@ -176,7 +183,7 @@ jobs:
             echo "RESULT $v $n: $k runs, passed $(grep -c '^0$' $o.txt), skipped $(grep -c '^77$' $o.txt), other $(grep -vcE '^(0|77)$' $o.txt), $((SECONDS-s)) s"
             grep -haE 'FAILED|DIAG' $o/*.log | cut -c1-260 | sort | uniq -c | sort -rn | head -12; }
           uname -r; free -m | head -3; ls -l /dev/udmabuf /dev/userfaultfd; cat /sys/kernel/mm/transparent_hugepage/enabled /proc/sys/kernel/numa_balancing; swapon --show
-          export SECONDS_LEFT_AT=$(( $(date +%s) + 1900 ))
+          export SECONDS_LEFT_AT=$(( $(date +%s) + 2900 ))
           r first new 0 1 1; grep -aE 'write-watch|not run|guest memory changed|host imports at' $W/out/first-new/1.log | cut -c1-330
           cat > hog.py <<'Q'
           import mmap,os,random,sys,time
@@ -202,7 +209,7 @@ jobs:
           stat() { grep -E '^(compact_success|compact_migrate_scanned|pgmigrate_success|thp_collapse_alloc|pswpout|pgsteal_direct) ' /proc/vmstat | tr '\n' ' '; echo; }
           stat
           while :; do echo 1 > /proc/sys/vm/compact_memory; done & c=$!
-          for round in 1 2 3 4 5 6; do for v in new fixed; do r round$round $v 0 8 150; done; done
+          for round in 1 2 3 4 5 6; do for v in new fixed split; do r round$round $v 0 8 150; done; done
           kill $c
           stat; free -m | head -3
           exit 0
