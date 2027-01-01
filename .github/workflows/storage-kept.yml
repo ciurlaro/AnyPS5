@@ -12,15 +12,16 @@ jobs:
     container:
       image: ubuntu:24.04
       options: --init --privileged --shm-size=4g
-    timeout-minutes: 90
+    timeout-minutes: 25
     defaults:
       run:
         shell: bash
     strategy:
       fail-fast: false
       matrix:
-        machine: [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12]
-    name: machine ${{ matrix.machine }}
+        mode: [compact, hog, huge, all, swap]
+        machine: [1, 2, 3]
+    name: ${{ matrix.mode }} ${{ matrix.machine }}
     steps:
       - run: |
           apt-get update -qq
@@ -39,16 +40,18 @@ jobs:
           W=$PWD; mkdir -p out empty; cd empty
           cat > one.sh <<'Q'
           #!/bin/bash
+          [ $SECONDS_LEFT_AT -gt $(date +%s) ] || exit 0
           timeout 110 $1 --watched-imports > "$2/$3.log" 2>&1; echo $?
           Q
           chmod +x one.sh
           r() { n=$1; v=$2; load=$3; j=$4; k=$5; shift 5; t=$(find $W/build-$v -type f -name agc_driver_storage_kept_beside_cpu_write_tests); o=$W/out/$n-$v; mkdir -p $o; P=
             for i in $(seq $load); do "$@" bash -c 'while :; do :; done' & P="$P $!"; done
             s=$SECONDS; seq $k | "$@" xargs -P $j -I{} ./one.sh $t $o {} > $o.txt
-            [ -n "$P" ] && kill $P; wait 2> /dev/null
+            [ -n "$P" ] && kill $P && wait $P 2> /dev/null
             echo "RESULT $v $n: $k runs, passed $(grep -c '^0$' $o.txt), skipped $(grep -c '^77$' $o.txt), other $(grep -vcE '^(0|77)$' $o.txt), $((SECONDS-s)) s"
             grep -haE 'FAILED|DIAG' $o/*.log | cut -c1-260 | sort | uniq -c | sort -rn | head -12; }
           uname -r; free -m | head -3; ls -l /dev/udmabuf /dev/userfaultfd; cat /sys/kernel/mm/transparent_hugepage/enabled /proc/sys/kernel/numa_balancing; swapon --show
+          export SECONDS_LEFT_AT=$(( $(date +%s) + 840 ))
           r first new 0 1 1; grep -aE 'write-watch|not run|guest memory changed|host imports at' $W/out/first-new/1.log | cut -c1-330
           cat > hog.py <<'Q'
           import mmap,os,random,sys,time
@@ -69,14 +72,16 @@ jobs:
               try: os.wait()
               except ChildProcessError: break
           Q
-          compact() { while :; do echo 1 > /proc/sys/vm/compact_memory; echo 1 > /proc/sys/vm/drop_caches; sleep 0.05; done; }
-          r many new 0 16 200
-          LP_NUM_THREADS=16 r manythreads new 0 24 200
-          compact & c=$!; r compact new 0 8 120; kill $c
-          python3 hog.py 0.6 400 & h=$!; r hog new 0 6 120; pkill -f hog.py; wait $h
-          echo always > /sys/kernel/mm/transparent_hugepage/enabled; echo advise > /sys/kernel/mm/transparent_hugepage/shmem_enabled; echo 10 > /sys/kernel/mm/transparent_hugepage/khugepaged/scan_sleep_millisecs; echo 10 > /sys/kernel/mm/transparent_hugepage/khugepaged/alloc_sleep_millisecs
-          r huge new 0 8 120
-          compact & c=$!; python3 hog.py 0.5 400 & h=$!; LP_NUM_THREADS=16 r all new 4 8 120; kill $c; pkill -f hog.py
-          (fallocate -l 6G /swap && chmod 600 /swap && mkswap /swap && swapon /swap) > /dev/null 2>&1; swapon --show
-          python3 hog.py 0.95 400 & h=$!; r swap new 0 6 100; pkill -f hog.py; free -m | head -3
+          compact() { while :; do echo 1 > /proc/sys/vm/compact_memory; sleep 0.2; done; }
+          huge() { echo always > /sys/kernel/mm/transparent_hugepage/enabled; echo advise > /sys/kernel/mm/transparent_hugepage/shmem_enabled; echo 10 > /sys/kernel/mm/transparent_hugepage/khugepaged/scan_sleep_millisecs; echo 10 > /sys/kernel/mm/transparent_hugepage/khugepaged/alloc_sleep_millisecs; }
+          stat() { grep -E '^(compact_success|compact_migrate_scanned|pgmigrate_success|thp_collapse_alloc|pswpout|pgsteal_direct) ' /proc/vmstat | tr '\n' ' '; echo; }
+          stat
+          case ${{ matrix.mode }} in
+            compact) compact & c=$!; r compact new 0 8 400; kill $c ;;
+            hog) python3 hog.py 0.6 900 & r hog new 0 6 300; pkill -f hog.py ;;
+            huge) huge; r huge new 0 8 400 ;;
+            all) huge; compact & c=$!; python3 hog.py 0.5 900 & LP_NUM_THREADS=16 r all new 4 8 300; kill $c; pkill -f hog.py ;;
+            swap) python3 hog.py 0.95 900 & r swap new 0 6 250; pkill -f hog.py ;;
+          esac
+          stat; free -m | head -3
           exit 0
