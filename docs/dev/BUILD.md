@@ -63,6 +63,17 @@ of regular files. Subdirectories and symbolic links are rejected.
 git submodule update --init --recursive
 ```
 
+### The linux job in a container
+
+`python3 tools/linux-job/run.py <commit>` builds and tests a commit of the local repository in the setup of the `linux` job: Ubuntu 24.04 with its GCC, the same CMake options, lavapipe, no display, the same test settings and [`tools/check_skips.py`](../../tools/check_skips.py). The commit does not have to be on GitHub. It needs Docker or Podman (`--engine podman`) on x86-64 Linux, and about 30 GB of free disk space.
+
+It exits 0 when the commit passes, 1 when it fails and 2 when it could not be tested, for example because a download failed. Logs, the test reports and `summary.json` go to `linux-job-<commit>`.
+
+- A test that times out runs once more alone. If it then passes, the commit passes and the summary names the test. A test that fails is not run again.
+- `--save-cache` keeps the compiler cache for later runs. Use it only for commits that are already on `main`: every other run reads the cache and cannot change it.
+- The container has no credentials, no extra privileges and only read access to the repository, but it has network access and uses the host's kernel. It is not a sandbox for hostile code.
+- The scripts come from the checkout that runs the command; the checks they call come from the tested commit.
+
 ### Self-hosted Linux checkout recovery
 
 The self-hosted Linux `Build` job in [`.github/workflows/build.yml`](../../.github/workflows/build.yml) is designed to recover from an interrupted recursive checkout. Before checkout it removes stale Git lock files. If `actions/checkout` fails, it removes only submodules that have a worktree but no valid `HEAD` (and their matching `.git/modules` directories), then retries the recursive checkout. If no specific broken submodule can be identified safely, it empties the workspace and retries instead.

@@ -1,0 +1,106 @@
+#!/usr/bin/env python3
+import argparse
+import hashlib
+import json
+import re
+import subprocess
+import sys
+import tempfile
+import time
+from pathlib import Path
+
+HERE = Path(__file__).resolve().parent
+ROOT = HERE.parent.parent
+WORKFLOW = ROOT / ".github" / "workflows" / "build-linux.yml"
+CACHE = "anyps5-linux-job-ccache"
+PASSED, FAILED, NOT_TESTED = 0, 1, 2
+
+
+class NotTested(Exception):
+    pass
+
+
+def output(*command, cwd=None):
+    result = subprocess.run(command, cwd=cwd, capture_output=True, text=True)
+    if result.returncode:
+        raise NotTested(f"{' '.join(map(str, command))}: {result.stderr.strip() or result.stdout.strip()}")
+    return result.stdout.strip()
+
+
+def wild(workflow):
+    found = {name: re.search(rf"^\s*{name}: (\S+)$", workflow, re.MULTILINE) for name in ("WILD_VERSION", "WILD_SHA256")}
+    missing = [name for name, match in found.items() if match is None]
+    if missing:
+        raise NotTested(f"{WORKFLOW}: no {' and '.join(missing)}")
+    return {name: match[1] for name, match in found.items()}
+
+
+def image(engine, rebuild):
+    versions = wild(WORKFLOW.read_text(encoding="utf-8"))
+    files = {"Dockerfile": (HERE / "Dockerfile").read_bytes(), "ci_lavapipe.sh": (ROOT / "tools" / "ci_lavapipe.sh").read_bytes()}
+    digest = hashlib.sha256(json.dumps(versions, sort_keys=True).encode() + b"".join(files.values())).hexdigest()
+    tag = f"anyps5-linux-job:{digest[:12]}"
+    if not rebuild and subprocess.run([engine, "image", "inspect", tag], capture_output=True).returncode == 0:
+        return tag
+    print(f"building the image {tag}, about 5 minutes", flush=True)
+    with tempfile.TemporaryDirectory() as folder:
+        for name, content in files.items():
+            (Path(folder) / name).write_bytes(content)
+        command = [engine, "build", "--platform", "linux/amd64", "--tag", tag]
+        command += ["--no-cache", "--pull"] if rebuild else []
+        for name, value in versions.items():
+            command += ["--build-arg", f"{name}={value}"]
+        if subprocess.run([*command, folder]).returncode:
+            raise NotTested("the image does not build")
+    return tag
+
+
+def container(options, tag, name, commit, objects):
+    return [options.engine, "run", "--name", name, "--init", "--platform", "linux/amd64",
+            "--cap-drop", "ALL", "--security-opt", "no-new-privileges", "--security-opt", "seccomp=unconfined",
+            "--tmpfs", "/dev/shm:rw,nosuid,nodev,exec,mode=1777",
+            "--volume", f"{objects}:/repo.git:ro", "--volume", f"{HERE / 'inside.py'}:/opt/inside.py:ro",
+            "--volume", f"{CACHE}:/ccache{'' if options.save_cache else ':ro'}",
+            tag, "python3", "/opt/inside.py", commit, *(["--save-cache"] if options.save_cache else []),
+            *(["--parallel", str(options.parallel)] if options.parallel else [])]
+
+
+def test(options):
+    repo = Path(options.repo).resolve()
+    commit = output("git", "rev-parse", "--verify", f"{options.commit}^{{commit}}", cwd=repo)
+    objects = output("git", "rev-parse", "--path-format=absolute", "--git-common-dir", cwd=repo)
+    results = Path(options.output or f"linux-job-{commit[:12]}").resolve()
+    if results.exists():
+        raise NotTested(f"{results} already exists")
+    tag = image(options.engine, options.rebuild_image)
+    name = f"anyps5-linux-job-{commit[:12]}-{int(time.time())}"
+    try:
+        status = subprocess.run(container(options, tag, name, commit, objects)).returncode
+        copied = subprocess.run([options.engine, "cp", f"{name}:/work/results", str(results)], capture_output=True, text=True)
+    finally:
+        subprocess.run([options.engine, "rm", "--force", "--volumes", name], capture_output=True)
+    if copied.returncode:
+        raise NotTested(f"the container left no results (exit {status}): {copied.stderr.strip()}")
+    print(f"logs: {results}")
+    return status if status in (PASSED, FAILED) else NOT_TESTED
+
+
+def main(argv=None):
+    parser = argparse.ArgumentParser(description="Build and test a commit in the setup of the linux job. Exits 0 when it passes, 1 when it fails and 2 when it could not be tested.")
+    parser.add_argument("commit", nargs="?", default="HEAD", help="commit in the local repository; it does not have to be on GitHub")
+    parser.add_argument("--repo", default=".", help="local repository that has the commit")
+    parser.add_argument("--output", help="new directory for the logs, linux-job-<commit> by default")
+    parser.add_argument("--engine", default="docker", help="docker or podman")
+    parser.add_argument("--parallel", type=int, help="number of tests to run at once, all cores by default")
+    parser.add_argument("--save-cache", action="store_true", help="also write the compiler cache; only for commits that are already on main")
+    parser.add_argument("--rebuild-image", action="store_true", help="build the image again with current Ubuntu packages")
+    options = parser.parse_args(argv)
+    try:
+        return test(options)
+    except (NotTested, OSError) as reason:
+        print(f"not tested: {reason}", file=sys.stderr)
+        return NOT_TESTED
+
+
+if __name__ == "__main__":
+    sys.exit(main())
