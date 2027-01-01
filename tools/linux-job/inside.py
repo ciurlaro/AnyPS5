@@ -18,6 +18,7 @@ CONFIGURE = ["-G", "Ninja", "-DCMAKE_BUILD_TYPE=Release", "-DBUILD_TESTING=ON",
              "-DANYPS5_ENABLE_SPIRV_TOOLS=ON", *(f"-DCMAKE_{kind}_LINKER_FLAGS={LINKER}" for kind in ("EXE", "SHARED", "MODULE"))]
 TEST_ENVIRONMENT = {"ANYPS5_REQUIRE_VULKAN": "1", "GALLIUM_OVERRIDE_CPU_CAPS": "avx"}
 LISTED = re.compile(r"^\s+(\d+) - (\S+) \(([^)]*)\)")
+DOWNLOAD = re.compile(r"Could not\s+download")
 PASSED, FAILED, NOT_TESTED = 0, 1, 2
 
 
@@ -40,9 +41,8 @@ def failures(log):
     return found
 
 
-def counts(junit):
-    cases = list(ET.parse(junit).getroot().iter("testcase"))
-    return len(cases), sum(case.find("skipped") is not None for case in cases)
+def results(junit):
+    return {case.get("name"): "skipped" if case.find("skipped") is not None else case.get("status") for case in ET.parse(junit).getroot().iter("testcase")}
 
 
 class Job:
@@ -81,19 +81,19 @@ class Job:
         lines = (RESULTS / f"{name}.log").read_text(encoding="utf-8", errors="replace").splitlines()
         errors = [line for line in lines if re.search(r"\berror:|^FAILED:|CMake Error|undefined (reference|symbol)", line)]
         print("\n".join(errors[:40] or lines[-40:]))
+        if name == "configure" and DOWNLOAD.search("\n".join(lines)):
+            status = NOT_TESTED
         raise Stop(status, name)
 
     def prepare(self):
         for folder in ("ccache-tmp", "slots", "mesa-cache"):
             (WORK / folder).mkdir()
-        self.need("clone", "git", "clone", "--quiet", "--shared", "--no-checkout", "/repo.git", str(TREE), status=NOT_TESTED, cwd=WORK)
-        self.need("checkout", "git", "checkout", "--quiet", "--detach", self.options.commit, status=NOT_TESTED)
-        self.need("submodules", "git", "-c", "submodule.alternateLocation=superproject", "-c", "submodule.alternateErrorStrategy=info",
-                  "submodule", "update", "--init", "--recursive", "--depth", "1", "--jobs", "8", status=NOT_TESTED, attempts=4)
+        self.need("clone", "git", "clone", "--quiet", "--branch", "tested", "/input/repo.git", str(TREE), status=NOT_TESTED, cwd=WORK)
+        self.need("submodules", "git", "submodule", "update", "--init", "--recursive", "--depth", "1", "--jobs", "8", status=NOT_TESTED, attempts=4)
         self.need("lavapipe", "bash", "tools/ci_lavapipe.sh", status=NOT_TESTED)
 
     def build(self):
-        self.need("configure", "cmake", "-S", ".", "-B", "build", *CONFIGURE, attempts=2)
+        self.need("configure", "cmake", "-S", ".", "-B", "build", *CONFIGURE, attempts=4)
         self.need("registration", "python3", "tools/check_test_registration.py", "build")
         self.need("build", "cmake", "--build", "build", "--", "-k", "0", "-l", str(self.cpus))
         self.need("libs", "cmake", "--build", "build", "--target", "libs", "--", "-k", "0", "-l", str(self.cpus))
@@ -112,13 +112,17 @@ class Job:
 
     def test(self):
         found = self.ctest("tests", self.options.parallel or self.cpus, "--test-load", str(self.cpus))
-        self.summary["tests"], self.summary["skipped"] = counts(RESULTS / "tests.xml")
+        outcomes = results(RESULTS / "tests.xml")
+        self.summary.update(tests=len(outcomes), skipped=list(outcomes.values()).count("skipped"))
         timeouts = {name: number for name, (number, why) in found.items() if why == "Timeout"}
         reports = ["tests"]
         if timeouts:
             again = self.ctest("timeouts-alone", 1, "-I", "0,0,0," + ",".join(map(str, sorted(timeouts.values()))))
-            self.summary["passed_when_run_alone"] = sorted(set(timeouts) - set(again))
-            found = {name: why for name, why in found.items() if name not in timeouts} | again
+            alone = results(RESULTS / "timeouts-alone.xml")
+            passed = {name for name in timeouts if name not in again and alone.get(name) == "run"}
+            self.summary["passed_when_run_alone"] = sorted(passed)
+            unproven = {name: (number, f"Timeout, then {alone.get(name, 'not run')} alone") for name, number in timeouts.items() if name not in passed}
+            found = {name: why for name, why in found.items() if name not in passed} | unproven | again
             reports.append("timeouts-alone")
         self.summary["failed"] = {name: why for name, (_, why) in sorted(found.items())}
         for report in reports:

@@ -3,6 +3,7 @@ import argparse
 import hashlib
 import json
 import re
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -55,33 +56,47 @@ def image(engine, rebuild):
     return tag
 
 
-def container(options, tag, name, commit, objects):
+def stage(repo, commit, folder):
+    copy = folder / "repo.git"
+    source = output("git", "rev-parse", "--path-format=absolute", "--git-common-dir", cwd=repo)
+    output("git", "init", "--quiet", "--bare", "--template=", str(copy))
+    output("git", "fetch", "--quiet", "--no-tags", "--depth", "1", Path(source).as_uri(), f"{commit}:refs/heads/tested", cwd=copy)
+    shutil.copyfile(HERE / "inside.py", folder / "inside.py")
+    for path in [folder, *folder.rglob("*")]:
+        path.chmod(0o755 if path.is_dir() else 0o644)
+
+
+def container(options, tag, name, commit, folder):
     return [options.engine, "run", "--name", name, "--init", "--platform", "linux/amd64",
             "--cap-drop", "ALL", "--security-opt", "no-new-privileges", "--security-opt", "seccomp=unconfined",
             "--tmpfs", "/dev/shm:rw,nosuid,nodev,exec,mode=1777",
-            "--volume", f"{objects}:/repo.git:ro", "--volume", f"{HERE / 'inside.py'}:/opt/inside.py:ro",
+            "--volume", f"{folder}:/input:ro",
             "--volume", f"{CACHE}:/ccache{'' if options.save_cache else ':ro'}",
-            tag, "python3", "/opt/inside.py", commit, *(["--save-cache"] if options.save_cache else []),
+            tag, "python3", "/input/inside.py", commit, *(["--save-cache"] if options.save_cache else []),
             *(["--parallel", str(options.parallel)] if options.parallel else [])]
 
 
 def test(options):
     repo = Path(options.repo).resolve()
     commit = output("git", "rev-parse", "--verify", f"{options.commit}^{{commit}}", cwd=repo)
-    objects = output("git", "rev-parse", "--path-format=absolute", "--git-common-dir", cwd=repo)
     results = Path(options.output or f"linux-job-{commit[:12]}").resolve()
     if results.exists():
         raise NotTested(f"{results} already exists")
     tag = image(options.engine, options.rebuild_image)
     name = f"anyps5-linux-job-{commit[:12]}-{int(time.time())}"
+    inputs = tempfile.TemporaryDirectory()
     try:
-        status = subprocess.run(container(options, tag, name, commit, objects)).returncode
+        stage(repo, commit, Path(inputs.name))
+        status = subprocess.run(container(options, tag, name, commit, inputs.name)).returncode
         copied = subprocess.run([options.engine, "cp", f"{name}:/work/results", str(results)], capture_output=True, text=True)
     finally:
         subprocess.run([options.engine, "rm", "--force", "--volumes", name], capture_output=True)
+        inputs.cleanup()
     if copied.returncode:
         raise NotTested(f"the container left no results (exit {status}): {copied.stderr.strip()}")
     print(f"logs: {results}")
+    if not (results / "summary.json").exists():
+        raise NotTested(f"the container stopped before its summary (exit {status})")
     return status if status in (PASSED, FAILED) else NOT_TESTED
 
 

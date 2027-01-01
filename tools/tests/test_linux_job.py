@@ -102,6 +102,21 @@ class VerdictTests(Runs):
         self.assertEqual(self.verdict(job)[0], inside.FAILED)
         self.assertEqual(job.summary["failed"], {"slow": "Timeout"})
 
+    def test_a_timeout_that_is_skipped_alone_fails(self):
+        job = self.job((8, self.listed("12 - slow (Timeout)"), junit(("slow", "fail", "<failure/>"))),
+                       (0, "", junit(("slow", "notrun", '<skipped message="SKIP_RETURN_CODE=77"/><system-out>skipped, no display</system-out>'))))
+        self.assertEqual(self.verdict(job), (inside.FAILED, "failed tests"))
+        self.assertEqual(job.summary["passed_when_run_alone"], [])
+        self.assertEqual(job.summary["failed"], {"slow": "Timeout, then skipped alone"})
+
+    def test_a_failed_download_is_not_a_failed_commit(self):
+        for text, status in (("CMake Error at cmake/FfmpegPackage.cmake:20 (message):\n  Could not\n  download the FFmpeg package", inside.NOT_TESTED), ("CMake Error: broken", inside.FAILED)):
+            job = self.job()
+            job.run = lambda name, *_, **__: (self.results / f"{name}.log").write_text(text, encoding="utf-8")
+            with self.subTest(text), contextlib.redirect_stdout(io.StringIO()), self.assertRaises(inside.Stop) as stop:
+                job.need("configure", "cmake")
+            self.assertEqual(stop.exception.status, status)
+
     def test_a_failure_is_not_run_again(self):
         job = self.job((8, self.listed("12 - slow (Timeout)", "40 - broken (Failed)"), junit(("slow", "fail", "<failure/>"), ("broken", "fail", "<failure/>"))),
                        (0, "", junit(("slow", "run", ""))))
@@ -116,7 +131,7 @@ class VerdictTests(Runs):
     def test_an_unexpected_skip_in_the_second_run_fails(self):
         job = self.job((8, self.listed("12 - slow (Timeout)"), junit(("slow", "fail", "<failure/>"))),
                        (0, "", junit(("slow", "notrun", '<skipped message="SKIP_RETURN_CODE=77"/><system-out>skipped, not in the mood</system-out>'))))
-        self.assertEqual(self.verdict(job), (inside.FAILED, "unexpected skips"))
+        self.assertEqual(self.verdict(job), (inside.FAILED, "failed tests and unexpected skips"))
 
     def test_a_ctest_error_without_a_failed_test_fails(self):
         self.assertEqual(self.verdict(self.job((1, "No tests were found!!!", junit())))[0], inside.FAILED)
@@ -132,7 +147,7 @@ class VerdictTests(Runs):
 class ContainerTests(unittest.TestCase):
     def command(self, **settings):
         options = mock.Mock(**{"engine": "docker", "save_cache": False, "parallel": None, **settings})
-        return run.container(options, "image", "name", "c" * 40, "/objects")
+        return run.container(options, "image", "name", "c" * 40, "/inputs")
 
     def test_has_no_privileges_or_secrets(self):
         command = self.command()
@@ -140,7 +155,7 @@ class ContainerTests(unittest.TestCase):
         self.assertNotIn("--env", command)
         self.assertEqual(command[command.index("--cap-drop") + 1], "ALL")
         volumes = [command[index + 1] for index, word in enumerate(command) if word == "--volume"]
-        self.assertEqual(len(volumes), 3)
+        self.assertEqual(len(volumes), 2)
         self.assertTrue(all(volume.endswith(":ro") for volume in volumes), volumes)
 
     def test_save_cache_makes_only_the_cache_writable(self):
@@ -148,6 +163,24 @@ class ContainerTests(unittest.TestCase):
         writable = [command[index + 1] for index, word in enumerate(command) if word == "--volume" and not command[index + 1].endswith(":ro")]
         self.assertEqual(writable, [f"{run.CACHE}:/ccache"])
         self.assertEqual(command[-1], "--save-cache")
+
+    def test_the_container_gets_the_commit_without_the_local_configuration(self):
+        with tempfile.TemporaryDirectory() as folder:
+            repo, inputs = Path(folder) / "repo", Path(folder) / "inputs"
+            inputs.mkdir(mode=0o700)
+            git = ["git", "-c", "user.name=test", "-c", "user.email=test@localhost", "-C", str(repo)]
+            subprocess.run(["git", "init", "--quiet", str(repo)], check=True)
+            (repo / "file").write_text("tested", encoding="utf-8")
+            subprocess.run([*git, "add", "file"], check=True)
+            subprocess.run([*git, "commit", "--quiet", "-m", "tested"], check=True)
+            commit = run.output("git", "rev-parse", "HEAD", cwd=repo)
+            subprocess.run([*git, "commit", "--quiet", "--amend", "--allow-empty", "-m", "newer"], check=True)
+            subprocess.run([*git, "remote", "add", "origin", "https://user:secret@example.invalid/repo"], check=True)
+            run.stage(repo, commit, inputs)
+            self.assertEqual(run.output("git", "rev-parse", "tested", cwd=inputs / "repo.git"), commit)
+            self.assertEqual(run.output("git", "show", "tested:file", cwd=inputs / "repo.git"), "tested")
+            self.assertFalse([path for path in inputs.rglob("*") if path.is_file() and b"secret" in path.read_bytes()])
+            self.assertTrue(all(path.stat().st_mode & 0o004 for path in [inputs, *inputs.rglob("*")]))
 
     def test_an_unknown_commit_is_not_tested(self):
         with contextlib.redirect_stderr(io.StringIO()) as errors:
