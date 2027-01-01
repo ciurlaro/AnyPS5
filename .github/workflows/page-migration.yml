@@ -12,8 +12,8 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        mode: [quiet, compact]
-        machine: [1, 2, 3]
+        mode: [compact]
+        machine: [1, 2, 3, 4, 5, 6]
     name: ${{ matrix.mode }} ${{ matrix.machine }}
     steps:
       - uses: actions/checkout@v6
@@ -23,7 +23,7 @@ jobs:
           uname -r; lscpu | grep 'Model name'
           gcc -O2 -pthread ci-probe/mig.c -o mig
           if [ ${{ matrix.mode }} = compact ]; then sudo bash -c 'while :; do echo 1 > /proc/sys/vm/compact_memory; done' & sudo bash -c 'g=/sys/kernel/mm/hugepages/hugepages-1048576kB/nr_hugepages; while :; do echo 11 > $g; n=$(cat $g); echo 0 > $g; echo $n > /tmp/gig; done' & fi
-          sudo timeout 300 ./mig 1 25
-          sudo timeout 300 ./mig 0 25
+          sudo timeout 420 ./mig 1 30
+          sudo timeout 420 ./mig 0 30
           grep -E '^(pgmigrate_success|compact_migrate_scanned) ' /proc/vmstat | tr '\n' ' '; echo; echo pgmigrate gig $(cat /tmp/gig)
           exit 0
