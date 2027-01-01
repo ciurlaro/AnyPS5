@@ -4414,6 +4414,9 @@ bool StorageTexture::compareUntracked(std::uint64_t address, std::size_t bytes, 
         return true;
     }
     untrackedCompares.fetch_add(1, std::memory_order_relaxed);
+    std::fprintf(stderr, "UC compare epoch=%llu hint=%llu newest=%llu forget=%llu note=%llu forgetting=%d cacheable=%d", (unsigned long long)epoch, (unsigned long long)hint, (unsigned long long)stamp[2], (unsigned long long)stamp[3], (unsigned long long)stamp[4], int(forgetting), int(cacheable));
+    for (const auto& entry : comparedRanges) if (entry.address == address && entry.bytes == bytes) std::fprintf(stderr, " | kept %llu %llu %llu %llu %llu", (unsigned long long)entry.stamp[0], (unsigned long long)entry.stamp[1], (unsigned long long)entry.stamp[2], (unsigned long long)entry.stamp[3], (unsigned long long)entry.stamp[4]);
+    std::fprintf(stderr, "\n");
     const auto saved = std::span(original).subspan(static_cast<std::size_t>(address - descriptor.baseAddress), bytes);
     if (GuestMemory::EqualsCommittedUnsynced(address, saved)) {
         std::fill(changed.begin(), changed.end(), GuestMemory::BlockUnchanged);
